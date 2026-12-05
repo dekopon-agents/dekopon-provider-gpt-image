@@ -164,7 +164,7 @@ live upstream support, cross-UID transfer, or chat delivery.
 ## Build and validate
 
 The SDK and testkit use exact crates.io `=0.42.0` pins. Toolchain:
-Rust 1.98.1, wasm-tools 1.259.0. The SDK owns the world and imports
+Rust 1.98.1, wasm-tools 1.264.0. The SDK owns the world and imports
 `dekopon:stdio/streams@0.1.0`, `dekopon:http/client@1.1.0` and
 `dekopon:asset/asset@0.1.0` and `dekopon:settings/config@0.1.0`. No WIT mirror is kept.
 
