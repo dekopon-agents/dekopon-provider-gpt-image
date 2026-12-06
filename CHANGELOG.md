@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.2] - 2026-12-06
+
+- Update the SDK and test harness to Dekopon 0.106.0 and patched Wasmtime.
+
 ## [Unreleased]
 
 ## [0.6.1] - 2026-11-23
