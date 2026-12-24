@@ -1,10 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- `image --help` says what a call costs, what comes out well and what doesn't. `image generate --help` ends with the prompt for all frames of a GIF in one call, and `image edit --help` shows how to make part of a photo blink or change.
+
 ## [0.6.2] - 2026-12-06
 
 - Update the SDK and test harness to Dekopon 0.106.0 and patched Wasmtime.
-
-## [Unreleased]
 
 ## [0.6.1] - 2026-11-23
 
