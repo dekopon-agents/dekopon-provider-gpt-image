@@ -4,12 +4,28 @@ use dekopon_provider_sdk::provider::{Proposal, Usage};
 
 use crate::{Edit, Generate, GptImage, input};
 
+/// Ends `image generate --help`: how one call becomes a GIF.
+const GENERATE_GIF: &str = r#"To make a GIF, draw all its frames in one call, so that the subject and the place stay the same. Put your own subject and movement in place of the penguin's, and say what moves and how far, or most of the picture stands still:
+  image generate --prompt "A 3x3 sprite sheet, nine equal square frames without borders, of a penguin in a yellow scarf doing a happy dance on ice. Same camera, same size and same background in every frame, a small step of the movement in each, and the last frame leads back into the first, a smooth loop."
+
+Then cut that picture, chat-asset:N, into the GIF, where you have `raster`:
+  raster gif chat-asset:N --grid 3x3 --delay 120"#;
+
+/// Ends `image edit --help`: what an edit can disturb, and how one becomes a GIF.
+const EDIT_GIF: &str = r#"An edit redraws the whole picture, so small things elsewhere in it can change.
+
+To make one thing in a photo blink or change, edit it once, then join the photo and the edit, where you have `raster`. Here the photo is chat-asset:1 and the edit chat-asset:2; --resize takes the `size` in the edit's result, so that both frames fit:
+  image edit --image chat-asset:1 --prompt "The same photo with the cat's eyes closed. Everything else stays exactly as it is."
+  raster gif chat-asset:1 chat-asset:2 --delay 700 --resize 1254x1254
+
+To make the whole picture move, ask one edit for all the frames: use the prompt and the `raster` line that `image generate --help` ends with, and say the sheet is "of the attached picture, redrawn exactly as it is", then what moves."#;
+
 #[derive(Parser)]
 #[command(
     name = "image",
     version,
     about = "Generate and edit images with GPT Image",
-    long_about = "Generate and edit images with GPT Image. A `refused` result means the safety system blocked the request; that decision is final, so do not retry it or rephrase the prompt and try again."
+    long_about = "Generate and edit images with GPT Image. Each call draws the whole picture again, takes 20 to 40 seconds and uses up a small quota. Scenes and characters come out well; words, numbers and exact positions only roughly right. For anything that moves, draw all frames in one call: `image generate --help` shows how. A chart, plain shapes or a movement along a path come out exact and smoother when code in a VM draws them, if you have `ssh`. A `refused` result means the safety system blocked the request; that decision is final, so do not retry it or rephrase the prompt and try again."
 )]
 pub struct Image {
     #[command(subcommand)]
@@ -19,8 +35,10 @@ pub struct Image {
 #[derive(Subcommand)]
 enum Action {
     /// Generate one new image from a prompt
+    #[command(after_long_help = GENERATE_GIF)]
     Generate(GenerateArgs),
     /// Remix one to five images with a prompt
+    #[command(after_long_help = EDIT_GIF)]
     Edit(EditArgs),
 }
 
@@ -119,14 +137,109 @@ mod tests {
         assert!(stderr.is_empty());
     }
 
+    fn assert_holds(page: &str, facts: &[&str]) {
+        for fact in facts {
+            assert!(page.contains(fact), "{fact:?} is not in:\n{page}");
+        }
+    }
+
     #[test]
-    fn refusal_guidance_is_only_in_long_help() {
-        let (stdout, _, status) = rendered(&["--help"]);
+    fn first_page_says_when_to_draw_and_stays_short() {
+        let (page, _, status) = rendered(&["--help"]);
         assert_eq!(status, 0);
-        assert!(stdout.contains("`refused` result") && stdout.contains("is final"));
-        let (short, _, status) = rendered(&["-h"]);
+        assert!(page.len() <= 900, "{} bytes:\n{page}", page.len());
+        assert_holds(
+            &page,
+            &[
+                "Each call draws the whole picture again, takes 20 to 40 seconds and uses up a small quota.",
+                "Scenes and characters come out well; words, numbers and exact positions only roughly right.",
+                "For anything that moves, draw all frames in one call: `image generate --help` shows how.",
+                "A chart, plain shapes or a movement along a path come out exact and smoother when code in a VM draws them, if you have `ssh`.",
+                "A `refused` result means the safety system blocked the request; that decision is final, so do not retry it or rephrase the prompt and try again.",
+            ],
+        );
+    }
+
+    #[test]
+    fn generate_help_ends_with_a_sheet_of_nine_frames_and_its_cut() {
+        let (page, _, status) = rendered(&["generate", "--help"]);
         assert_eq!(status, 0);
-        assert!(!short.contains("refused"));
+        assert_holds(
+            &page,
+            &[
+                "draw all its frames in one call",
+                "say what moves and how far",
+                "image generate --prompt \"A 3x3 sprite sheet, nine equal square frames without borders, of ",
+                "Same camera, same size and same background in every frame",
+                "a small step of the movement in each",
+                "the last frame leads back into the first, a smooth loop.",
+                "where you have `raster`",
+            ],
+        );
+        assert!(
+            page.trim_end()
+                .ends_with("\n  raster gif chat-asset:N --grid 3x3 --delay 120"),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn edit_help_says_what_can_change_and_how_to_make_a_photo_move() {
+        let (page, _, status) = rendered(&["edit", "--help"]);
+        assert_eq!(status, 0);
+        assert_holds(
+            &page,
+            &[
+                "An edit redraws the whole picture, so small things elsewhere in it can change.",
+                "To make one thing in a photo blink or change, edit it once, then join the photo and the edit, where you have `raster`.",
+                "\n  image edit --image chat-asset:1 --prompt \"",
+                "\n  raster gif chat-asset:1 chat-asset:2 --delay 700 --resize ",
+                "ask one edit for all the frames",
+                "`image generate --help` ends with",
+                "of the attached picture, redrawn exactly as it is",
+            ],
+        );
+    }
+
+    #[test]
+    fn help_examples_run_as_printed() {
+        for (verb, capability) in [
+            ("generate", "gpt-image.generate"),
+            ("edit", "gpt-image.edit"),
+        ] {
+            let (page, _, _) = rendered(&[verb, "--help"]);
+            let line = page
+                .lines()
+                .find_map(|line| line.strip_prefix("  image "))
+                .expect("an example");
+            let (flags, prompt) = line.split_once(" \"").expect("a quoted prompt");
+            let prompt = prompt.strip_suffix('"').expect("a closing quote");
+            assert!(!prompt.contains(['"', '$', '`', '\\']), "{prompt}");
+            let mut args: Vec<&str> = flags.split(' ').collect();
+            args.push(prompt);
+            let CommandRunOutcome::Proposed {
+                capability: proposed,
+                input,
+                ..
+            } = provider::command::<GptImage>(&words(&args), false)
+            else {
+                panic!("{line}")
+            };
+            assert_eq!(proposed.as_str(), capability);
+            assert_eq!(input["prompt"], prompt);
+        }
+    }
+
+    #[test]
+    fn short_help_leaves_the_guidance_to_long_help() {
+        for args in [&["-h"][..], &["generate", "-h"][..], &["edit", "-h"][..]] {
+            let (page, _, status) = rendered(args);
+            assert_eq!(status, 0, "{args:?}");
+            assert!(page.len() <= 500, "{args:?}: {} bytes", page.len());
+            for word in ["quota", "raster", "ssh", "sheet", "refused"] {
+                assert!(!page.contains(word), "{args:?} says {word}:\n{page}");
+            }
+        }
     }
 
     #[test]
