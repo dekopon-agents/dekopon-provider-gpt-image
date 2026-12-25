@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-25
+
 ### Changed
 
 - `image --help` says what a call costs, what comes out well and what doesn't. `image generate --help` ends with the prompt for all frames of a GIF in one call, and `image edit --help` shows how to make part of a photo blink or change.
