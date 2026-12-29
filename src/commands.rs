@@ -25,7 +25,9 @@ To make the whole picture move, ask one edit for all the frames: use the prompt 
     name = "image",
     version,
     about = "Generate and edit images with GPT Image",
-    long_about = "Generate and edit images with GPT Image. Each call redraws the picture in 20 to 40 seconds and uses a small quota. Result without a file? The image was made and counted but failed to attach. Scenes and characters work well. Text, numbers and positions are approximate. For motion, draw all frames in one call. See `image generate --help`. For exact charts, shapes or smooth paths, use code in a VM via `ssh` if available. A `refused` result means the safety system blocked the request; that decision is final, so do not retry it or rephrase the prompt and try again."
+    // No options list: the page has a byte limit, and `-h` and `-V` work unlisted.
+    help_template = "{about-with-newline}\n{usage-heading} {usage}\n\nCommands:\n{subcommands}",
+    long_about = "Generate and edit images with GPT Image. Each call redraws the picture: 20-40 s, small quota. Result without a file? It was made and counted, not attached. Scenes and characters work well. Text, numbers and positions are approximate. For motion, draw all frames in one call: `image generate --help`. For exact charts, shapes or smooth paths, use code in a VM via `ssh` if available. A `refused` result means the safety system blocked the request; that decision is final, so do not retry it or rephrase the prompt and try again.\nEach later step resends opened PNGs (often 2-5 MB, about a second).\nFor a preview, where available: `raster convert chat-asset:N --resize 1024x1024 --format jpeg`."
 )]
 pub struct Image {
     #[command(subcommand)]
@@ -151,12 +153,14 @@ mod tests {
         assert_holds(
             &page,
             &[
-                "Each call redraws the picture in 20 to 40 seconds and uses a small quota.",
-                "Result without a file? The image was made and counted but failed to attach.",
+                "Each call redraws the picture: 20-40 s, small quota.",
+                "Result without a file? It was made and counted, not attached.",
                 "Scenes and characters work well. Text, numbers and positions are approximate.",
-                "For motion, draw all frames in one call. See `image generate --help`.",
+                "For motion, draw all frames in one call: `image generate --help`.",
                 "For exact charts, shapes or smooth paths, use code in a VM via `ssh` if available.",
                 "A `refused` result means the safety system blocked the request; that decision is final, so do not retry it or rephrase the prompt and try again.",
+                "\nEach later step resends opened PNGs (often 2-5 MB, about a second).\n",
+                "\nFor a preview, where available: `raster convert chat-asset:N --resize 1024x1024 --format jpeg`.\n",
             ],
         );
     }
