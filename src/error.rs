@@ -15,20 +15,24 @@ use dekopon_provider_sdk::provider::{Code, Failure, HttpError, HttpErrorCode};
 /// A bounded, stable error independent of the host's raw response or credentials.
 #[derive(Debug)]
 pub struct ProviderError {
-    code: &'static str,
+    code: Code,
     message: String,
 }
 
 impl ProviderError {
     pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
-            code,
+            code: Code::new(code),
             message: message.into(),
         }
     }
+    fn exiting(mut self, status: u8) -> Self {
+        self.code = self.code.exiting(status);
+        self
+    }
     #[cfg(test)]
     pub(crate) fn code(&self) -> &'static str {
-        self.code
+        self.code.as_str()
     }
     #[cfg(test)]
     pub(crate) fn message(&self) -> &str {
@@ -44,15 +48,15 @@ impl std::fmt::Display for ProviderError {
 
 impl Failure for ProviderError {
     fn code(&self) -> Code {
-        Code::new(self.code)
+        self.code
     }
 }
 
 /// The caller's metadata or asset reference is invalid.
 pub(crate) const INVALID_INPUT: &str = "invalid-input";
-/// The injected credential was refused upstream.
+/// The route denied access.
 pub(crate) const UPSTREAM_UNAUTHORIZED: &str = "upstream-unauthorized";
-/// The subscription's image quota is exhausted.
+/// The service rate limit, subscription allowance or plan prevented generation.
 pub(crate) const UPSTREAM_QUOTA: &str = "upstream-quota";
 /// Upstream refused the request for a reason that is not quota or credential.
 pub(crate) const UPSTREAM_REJECTED: &str = "upstream-rejected";
@@ -77,17 +81,27 @@ pub(crate) fn invalid_input(detail: impl Into<String>) -> ProviderError {
     ProviderError::new(INVALID_INPUT, detail)
 }
 
-/// 401 or 403: the broker-injected credential is no longer good for this route.
-pub(crate) fn unauthorized() -> ProviderError {
+/// Only a 403 with a usable reason can explain the access refusal.
+pub(crate) fn unauthorized(detail: Option<String>) -> ProviderError {
+    let message = match detail {
+        Some(reason) => format!("the image route refused access with HTTP 403 ({reason})"),
+        None => {
+            "credential rejected; the operator must re-login the gpt-image credential".to_owned()
+        }
+    };
+    ProviderError::new(UPSTREAM_UNAUTHORIZED, message)
+}
+
+pub(crate) fn plan_excludes_images() -> ProviderError {
     ProviderError::new(
-        UPSTREAM_UNAUTHORIZED,
-        "credential rejected; the operator must re-login the gpt-image credential",
+        UPSTREAM_QUOTA,
+        "this ChatGPT plan does not include images; waiting will not help",
     )
 }
 
-/// 429: the account's image allowance is spent. `detail` carries only validated tokens.
+/// A temporary 429. Only validated tokens enter the message.
 pub(crate) fn quota(detail: String) -> ProviderError {
-    ProviderError::new(UPSTREAM_QUOTA, detail)
+    ProviderError::new(UPSTREAM_QUOTA, detail).exiting(75)
 }
 
 /// OpenAI's safety system blocked the request (`moderation_blocked`). The sentence is fixed and
@@ -119,27 +133,33 @@ pub(crate) fn rejected(status: u16, detail: Option<String>) -> ProviderError {
     )
 }
 
-/// A 5xx, or any other status that is neither success nor a classified refusal.
-pub(crate) fn failure_status(status: u16, detail: Option<String>) -> ProviderError {
+/// A POST may have spent quota even when its answer never arrived or was unusable.
+fn uncertain(code: &'static str, cause: impl std::fmt::Display) -> ProviderError {
     ProviderError::new(
-        UPSTREAM_FAILURE,
-        match detail {
-            Some(detail) => {
-                format!("the image route answered HTTP {status} ({detail}); this may be transient")
-            }
-            None => format!("the image route answered HTTP {status}; this may be transient"),
-        },
-    )
+        code,
+        format!("{cause}; an image may have been made and counted. Another call may pay for a second one"),
+    ).exiting(5)
 }
 
-/// A 5xx, a transport failure, or a broker refusal. `detail` is one of this module's sentences.
+pub(crate) fn failure_status(status: u16, detail: Option<String>) -> ProviderError {
+    let cause = match detail {
+        Some(detail) => format!("the image route answered HTTP {status} ({detail})"),
+        None => format!("the image route answered HTTP {status}"),
+    };
+    if (500..=599).contains(&status) {
+        uncertain(UPSTREAM_FAILURE, cause)
+    } else {
+        ProviderError::new(UPSTREAM_FAILURE, format!("{cause}; this may be transient"))
+    }
+}
+
 pub(crate) fn failure(detail: &'static str) -> ProviderError {
     ProviderError::new(UPSTREAM_FAILURE, detail)
 }
 
 /// The response parsed but is not a usable single PNG image. `detail` names the failed check.
 pub(crate) fn response_invalid(detail: &'static str) -> ProviderError {
-    ProviderError::new(
+    uncertain(
         RESPONSE_INVALID,
         format!("the image route returned an unusable response: {detail}"),
     )
@@ -150,7 +170,8 @@ pub(crate) fn response_too_large(bytes: usize, ceiling: usize) -> ProviderError 
     ProviderError::new(
         RESPONSE_TOO_LARGE,
         format!(
-            "the decoded image is {bytes} bytes and the asset limit is {ceiling}; ask for a smaller size"
+            "the image was made and counted, but it is {bytes} bytes and the limit is {ceiling}. \
+             Ask for a simpler picture in the prompt; that counts again"
         ),
     )
 }
@@ -171,21 +192,19 @@ pub(crate) fn transport(error: &HttpError) -> ProviderError {
             RESPONSE_TOO_LARGE,
             "the image response exceeded the authorized response size; ask for a smaller size",
         ),
-        HttpErrorCode::Timeout => failure(
-            "the image request timed out before the route answered; generation can take minutes, \
-             so retry once deliberately",
-        ),
+        HttpErrorCode::Timeout => uncertain(UPSTREAM_FAILURE, "no answer came in time"),
+        HttpErrorCode::Protocol | HttpErrorCode::Internal => {
+            uncertain(UPSTREAM_FAILURE, "the connection ended without an answer")
+        }
         HttpErrorCode::Denied | HttpErrorCode::HostCallLimit => failure(
             "the broker denied the image request; the capability is not authorized to call it",
         ),
         HttpErrorCode::Dns
         | HttpErrorCode::Connect
         | HttpErrorCode::Tls
-        | HttpErrorCode::Protocol
         | HttpErrorCode::InvalidMethod
         | HttpErrorCode::InvalidUri
-        | HttpErrorCode::InvalidHeader
-        | HttpErrorCode::Internal => failure("the image route could not be reached"),
+        | HttpErrorCode::InvalidHeader => failure("the image route could not be reached"),
     }
 }
 
@@ -245,7 +264,7 @@ fn bounded(mut detail: String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use dekopon_provider_sdk::provider::{HttpError, HttpErrorCode};
+    use dekopon_provider_sdk::provider::{Failure, HttpError, HttpErrorCode};
 
     use super::{
         INVALID_INPUT, MAX_UPSTREAM_DETAIL_CHARACTERS, RESPONSE_TOO_LARGE, UPSTREAM_FAILURE,
@@ -255,41 +274,61 @@ mod tests {
 
     #[test]
     fn transport_failures_are_classified_without_echoing_host_detail() {
-        let secret = "authorization=Bearer sk-live-abcdef internal-route=10.0.0.1";
-        for (code, expected) in [
-            (HttpErrorCode::RequestTooLarge, INVALID_INPUT),
-            (HttpErrorCode::ResponseTooLarge, RESPONSE_TOO_LARGE),
-            (HttpErrorCode::Timeout, UPSTREAM_FAILURE),
-            (HttpErrorCode::Denied, UPSTREAM_FAILURE),
-            (HttpErrorCode::HostCallLimit, UPSTREAM_FAILURE),
-            (HttpErrorCode::Tls, UPSTREAM_FAILURE),
-            (HttpErrorCode::Dns, UPSTREAM_FAILURE),
-            (HttpErrorCode::Internal, UPSTREAM_FAILURE),
+        let unreachable = "the image route could not be reached";
+        let lost = "the connection ended without an answer; an image may have been made and counted. \
+                    Another call may pay for a second one";
+        let timeout = "no answer came in time; an image may have been made and counted. \
+                       Another call may pay for a second one";
+        for (code, expected, status, message) in [
+            (HttpErrorCode::RequestTooLarge, INVALID_INPUT, 1, None),
+            (HttpErrorCode::ResponseTooLarge, RESPONSE_TOO_LARGE, 1, None),
+            (HttpErrorCode::Timeout, UPSTREAM_FAILURE, 5, Some(timeout)),
+            (HttpErrorCode::Denied, UPSTREAM_FAILURE, 1, None),
+            (HttpErrorCode::HostCallLimit, UPSTREAM_FAILURE, 1, None),
+            (HttpErrorCode::Tls, UPSTREAM_FAILURE, 1, Some(unreachable)),
+            (HttpErrorCode::Dns, UPSTREAM_FAILURE, 1, Some(unreachable)),
+            (
+                HttpErrorCode::Connect,
+                UPSTREAM_FAILURE,
+                1,
+                Some(unreachable),
+            ),
+            (HttpErrorCode::Protocol, UPSTREAM_FAILURE, 5, Some(lost)),
+            (HttpErrorCode::Internal, UPSTREAM_FAILURE, 5, Some(lost)),
         ] {
             let error = transport(&HttpError {
                 code,
-                message: secret.to_owned(),
+                message: "private diagnostic".to_owned(),
             });
             assert_eq!(error.code(), expected, "{code:?}");
-            assert!(!error.message().contains("Bearer"), "{code:?}");
-            assert!(!error.message().contains("10.0.0.1"), "{code:?}");
+            assert_eq!(Failure::code(&error).status().get(), status, "{code:?}");
+            assert!(!error.message().contains("private diagnostic"), "{code:?}");
+            if let Some(message) = message {
+                assert_eq!(error.message(), message, "{code:?}");
+            }
         }
     }
 
     #[test]
     fn sanitized_messages_name_the_check_and_the_numbers() {
         assert_eq!(
-            unauthorized().message(),
+            unauthorized(None).message(),
             "credential rejected; the operator must re-login the gpt-image credential"
         );
-        assert!(
-            response_invalid("data[0].b64_json is missing")
-                .message()
-                .ends_with("data[0].b64_json is missing")
+        let invalid = response_invalid("data[0].b64_json is missing");
+        assert_eq!(Failure::code(&invalid).status().get(), 5);
+        assert_eq!(
+            invalid.message(),
+            "the image route returned an unusable response: data[0].b64_json is missing; an image \
+             may have been made and counted. Another call may pay for a second one"
         );
-        let too_large = response_too_large(13_000_000, 12_582_912);
-        assert!(too_large.message().contains("13000000"));
-        assert!(too_large.message().contains("12582912"));
+        let too_large = response_too_large(8_388_609, 8_388_608);
+        assert_eq!(Failure::code(&too_large).status().get(), 1);
+        assert_eq!(
+            too_large.message(),
+            "the image was made and counted, but it is 8388609 bytes and the limit is 8388608. \
+             Ask for a simpler picture in the prompt; that counts again"
+        );
     }
 
     /// The sentence a refused call now reads as, both with upstream's reason and without one.
@@ -306,17 +345,19 @@ mod tests {
         );
         assert_eq!(
             failure_status(503, upstream_detail(None, Some("upstream is unavailable"))).message(),
-            "the image route answered HTTP 503 (upstream is unavailable); this may be transient"
+            "the image route answered HTTP 503 (upstream is unavailable); an image may have been made and counted. \
+             Another call may pay for a second one"
         );
 
-        // No envelope, no quotation: the sentence is the one this provider has always written.
+        // No envelope, no quotation.
         assert_eq!(
             rejected(404, None).message(),
             "the image route refused the request with HTTP 404; revise the request"
         );
         assert_eq!(
             failure_status(500, None).message(),
-            "the image route answered HTTP 500; this may be transient"
+            "the image route answered HTTP 500; an image may have been made and counted. \
+             Another call may pay for a second one"
         );
     }
 

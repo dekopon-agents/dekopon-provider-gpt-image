@@ -75,14 +75,14 @@ impl Capability for Generate {
     ) -> Result<(), Self::Error> {
         let base = settings.into_inner().base();
         let mut host = Host { http, assets };
-        let value = invoke_with(
+        invoke_with(
             "gpt-image.generate",
             serde_json::to_value(input)
                 .map_err(|_| error::invalid_input("prompt could not be encoded"))?,
             &base,
             &mut host,
-        )?;
-        write_result(value, out)
+            out,
+        )
     }
 }
 impl Capability for Edit {
@@ -101,17 +101,17 @@ impl Capability for Edit {
     ) -> Result<(), Self::Error> {
         let base = settings.into_inner().base();
         let mut host = Host { http, assets };
-        let value = invoke_with(
+        invoke_with(
             "gpt-image.edit",
             serde_json::to_value(input)
                 .map_err(|_| error::invalid_input("prompt could not be encoded"))?,
             &base,
             &mut host,
-        )?;
-        write_result(value, out)
+            out,
+        )
     }
 }
-fn write_result(value: Value, out: &mut Stdout) -> Result<(), ProviderError> {
+fn write_result(value: Value, out: &mut impl Write) -> Result<(), ProviderError> {
     serde_json::to_writer(&mut *out, &value)
         .map_err(|_| error::failure("stdout could not be written"))?;
     out.write_all(b"\n")
@@ -216,7 +216,8 @@ fn invoke_with<T: Transport>(
     input: Value,
     base: &Base,
     transport: &mut T,
-) -> Result<Value, ProviderError> {
+    out: &mut impl Write,
+) -> Result<(), ProviderError> {
     let operation = match capability {
         "gpt-image.generate" => input::Operation::Generate,
         "gpt-image.edit" => input::Operation::Edit,
@@ -239,9 +240,11 @@ fn invoke_with<T: Transport>(
             headers,
             body,
         },
-        |payload| {
+        |payload, result| {
             let writer = transport.allocate("image/png", asset::Encoding::Base64)?;
             transport.write_all(&writer, payload)?;
+            // The broker can replace our error on refusal, but keeps stdout.
+            write_result(result, out)?;
             transport.attach(writer)
         },
     )
@@ -406,7 +409,9 @@ mod tests {
                     expected_uri: Some(format!("{expected_base}{path}")),
                     ..Fake::default()
                 };
-                let output = invoke_with(capability, input, &base, &mut fake).unwrap();
+                let mut out = Vec::new();
+                invoke_with(capability, input, &base, &mut fake, &mut out).unwrap();
+                let output: Value = serde_json::from_slice(&out).unwrap();
                 assert_eq!(
                     fake.events.iter().filter(|event| **event == "post").count(),
                     1
@@ -452,13 +457,16 @@ mod tests {
         ] {
             let mut fake = Fake::default();
             let images: Vec<_> = (1..=count).map(|id| format!("chat-asset:{id}")).collect();
-            let output = invoke_with(
+            let mut out = Vec::new();
+            invoke_with(
                 &capability(EDIT),
                 json!({"prompt":"repaint \"orange\"\n","images":images}),
                 &DEFAULT_BASE,
                 &mut fake,
+                &mut out,
             )
             .unwrap();
+            let output: Value = serde_json::from_slice(&out).unwrap();
             assert_eq!(fake.body, golden.trim_end().as_bytes());
             assert_eq!(fake.content_length, length);
             assert_eq!(fake.body.len(), length);
@@ -472,16 +480,30 @@ mod tests {
         }
     }
 
+    fn result_line() -> Vec<u8> {
+        let mut line = serde_json::to_vec(&json!({
+            "image": {"generationId":"img_01JQ8Z7K3M4N5P6Q7R8S9T0V1W", "bytes":69,
+                      "quality":"medium", "size":"1370x1148", "background":"opaque", "outputFormat":"png"},
+            "model":"gpt-image-2",
+            "usage":{"inputTokens":26, "outputTokens":772, "totalTokens":798}
+        })).unwrap();
+        line.push(b'\n');
+        line
+    }
+
     #[test]
     fn generate_keeps_its_fixed_body_and_attaches_once() {
         let mut fake = Fake::default();
+        let mut out = Vec::new();
         invoke_with(
             &capability(GENERATE),
             json!({"prompt":"a tangerine"}),
             &DEFAULT_BASE,
             &mut fake,
+            &mut out,
         )
         .unwrap();
+        assert_eq!(out, result_line());
         assert_eq!(
             str::from_utf8(&fake.body).unwrap(),
             r#"{"prompt":"a tangerine","model":"gpt-image-2","background":"auto","quality":"auto","size":"auto"}"#
@@ -503,7 +525,9 @@ mod tests {
             ),
         ] {
             let mut fake = Fake::default();
-            assert!(invoke_with(&capability(id), input, &DEFAULT_BASE, &mut fake).is_err());
+            let mut out = Vec::new();
+            assert!(invoke_with(id, input, &DEFAULT_BASE, &mut fake, &mut out).is_err());
+            assert!(out.is_empty());
             assert!(fake.events.is_empty());
         }
         for mime in ["image/gif", "image/png\"},\"injected\":true", "text/plain"] {
@@ -511,15 +535,18 @@ mod tests {
                 mime: mime.into(),
                 ..Fake::default()
             };
+            let mut out = Vec::new();
             assert!(
                 invoke_with(
                     &capability(EDIT),
                     json!({"prompt":"x","images":["chat-asset:1"]}),
                     &DEFAULT_BASE,
-                    &mut fake
+                    &mut fake,
+                    &mut out,
                 )
                 .is_err()
             );
+            assert!(out.is_empty());
             assert_eq!(fake.events, ["open"]);
         }
     }
@@ -539,16 +566,23 @@ mod tests {
                 fail,
                 ..Fake::default()
             };
-            assert!(
-                invoke_with(
-                    &capability(EDIT),
-                    json!({"prompt":"x","images":["chat-asset:1"]}),
-                    &DEFAULT_BASE,
-                    &mut fake
-                )
-                .is_err()
-            );
+            let mut out = Vec::new();
+            let error = invoke_with(
+                EDIT,
+                json!({"prompt":"x","images":["chat-asset:1"]}),
+                &DEFAULT_BASE,
+                &mut fake,
+                &mut out,
+            )
+            .unwrap_err();
+            assert_eq!(error.message(), "injected failure");
+            assert_eq!(provider::Failure::code(&error).status().get(), 1);
             assert_eq!(fake.events, sequence[..=index]);
+            if *fail == "attach" {
+                assert_eq!(out, result_line());
+            } else {
+                assert!(out.is_empty(), "{fail}");
+            }
         }
         for (status, body) in [(429, RESPONSE), (500, RESPONSE), (200, "not json")] {
             let mut fake = Fake {
@@ -556,15 +590,18 @@ mod tests {
                 response: Some(body.as_bytes().to_vec()),
                 ..Fake::default()
             };
+            let mut out = Vec::new();
             assert!(
                 invoke_with(
                     &capability(GENERATE),
                     json!({"prompt":"x"}),
                     &DEFAULT_BASE,
-                    &mut fake
+                    &mut fake,
+                    &mut out,
                 )
                 .is_err()
             );
+            assert!(out.is_empty());
             assert_eq!(fake.events, ["post", "read-response"]);
         }
     }
@@ -578,9 +615,18 @@ mod tests {
                 response: Some(body.as_bytes().to_vec()),
                 ..Fake::default()
             };
-            let output = invoke_with(&capability(EDIT), json!({"prompt":"x","images":["chat-asset:1","chat-asset:2","chat-asset:3","chat-asset:4","chat-asset:5"]}), &DEFAULT_BASE, &mut fake).unwrap();
+            let mut out = Vec::new();
+            let images: Vec<_> = (1..=5).map(|id| format!("chat-asset:{id}")).collect();
+            invoke_with(
+                EDIT,
+                json!({"prompt":"x","images":images}),
+                &DEFAULT_BASE,
+                &mut fake,
+                &mut out,
+            )
+            .unwrap();
             assert_eq!(fake.written, payload.len());
-            serde_json::to_string(&output).unwrap()
+            out
         });
         assert!(output.len() < 1024);
         assert!(
