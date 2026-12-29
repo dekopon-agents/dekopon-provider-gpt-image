@@ -87,10 +87,10 @@ struct Echoed {
 }
 
 /// Projects one response into the capability result, or into this provider's taxonomy.
-pub(crate) fn project(
+pub(crate) fn project<T>(
     response: Response,
-    attach_png: impl FnOnce(&[u8]) -> Result<(), ProviderError>,
-) -> Result<Value, ProviderError> {
+    finish: impl FnOnce(&[u8], Value) -> Result<T, ProviderError>,
+) -> Result<T, ProviderError> {
     if !(200..=299).contains(&response.status) {
         return Err(status_error(&response));
     }
@@ -153,8 +153,7 @@ pub(crate) fn project(
         (payload, echoed)
     };
 
-    attach_png(payload.as_bytes())?;
-    Ok(skeleton(&echoed, request_id))
+    finish(payload.as_bytes(), skeleton(&echoed, request_id))
 }
 
 /// The bounded application metadata, with no asset bytes.
@@ -209,26 +208,20 @@ fn usage(usage: Option<Usage>) -> Option<Map<String, Value>> {
     (!object.is_empty()).then_some(object)
 }
 
-/// Classifies a non-success status.
-///
-/// 401, 403, and 429 answer with a sentence of their own — the operator has to re-login, or the
-/// allowance is spent, and upstream's prose adds nothing to either. Every other refusal and every
-/// failure quotes upstream's own `code` and `message`, bounded by `error::upstream_detail`, because
-/// the status alone was never enough to act on: a 400 from this route is a moderation decision, an
-/// unsupported reference image, or a malformed body, and nothing downstream can tell those apart
-/// without it.
+/// Check for a safety decision before quoting any refusal, including a 403.
 fn status_error(response: &Response) -> ProviderError {
     match response.status {
-        401 | 403 => error::unauthorized(),
-        429 => error::quota(quota_detail(response)),
+        401 => error::unauthorized(None),
+        429 => quota_error(response),
         400..=499 if moderation_blocked(&response.body) => error::refused(),
+        403 => error::unauthorized(upstream_detail(&response.body)),
         400..=499 => error::rejected(response.status, upstream_detail(&response.body)),
         _ => error::failure_status(response.status, upstream_detail(&response.body)),
     }
 }
 
 /// OpenAI's safety system names itself `moderation_blocked` or `content_policy_violation` in the
-/// envelope's `code` (or `type`), the same lookup `upstream_detail` uses. Either is a policy
+/// envelope's `code` or `type`. A generic code must not hide a safety type. Either is a policy
 /// decision rather than a malformed request or a transient condition, so both are classified before
 /// the generic bucket, into the closed `refused` code rather than `upstream-rejected` — that
 /// distinction is what the broker's trace keeps; the exact upstream string never rides the sentence
@@ -237,14 +230,12 @@ fn moderation_blocked(body: &[u8]) -> bool {
     let Some(failure) = error_object(body) else {
         return false;
     };
-    let code = failure
-        .get("code")
-        .and_then(Value::as_str)
-        .or_else(|| failure.get("type").and_then(Value::as_str));
-    matches!(
-        code,
-        Some("moderation_blocked") | Some("content_policy_violation")
-    )
+    ["code", "type"].into_iter().any(|key| {
+        matches!(
+            failure[key].as_str(),
+            Some("moderation_blocked" | "content_policy_violation")
+        )
+    })
 }
 
 /// The refusal's own `code` (or `type`) and `message`, bounded, or nothing.
@@ -281,11 +272,17 @@ fn error_object(body: &[u8]) -> Option<Value> {
 
 /// Builds the quota message from validated tokens only: the refusal type, the active limit, and a
 /// reset hint. The upstream message itself is never repeated.
-fn quota_detail(response: &Response) -> String {
+fn quota_error(response: &Response) -> ProviderError {
+    let failure = error_object(&response.body);
     let mut parts = Vec::new();
-    if let Some(kind) = quota_kind(error_object(&response.body).as_ref()) {
-        parts.push(kind.to_owned());
-    }
+    let reason = match failure.as_ref().and_then(|error| error["type"].as_str()) {
+        Some("usage_not_included") => return error::plan_excludes_images(),
+        Some(kind @ "usage_limit_reached") => {
+            parts.push(kind.to_owned());
+            "the ChatGPT subscription's image allowance is exhausted"
+        }
+        _ => "the image service is rate limited",
+    };
     if let Some(limit) = header_token(
         &response.headers,
         ACTIVE_LIMIT_HEADER,
@@ -296,23 +293,12 @@ fn quota_detail(response: &Response) -> String {
     if let Some(seconds) = retry_after(&response.headers) {
         parts.push(format!("retry after {seconds} seconds"));
     }
-    if parts.is_empty() {
-        "the image route reported a quota limit; no retry was attempted".to_owned()
+    let hints = if parts.is_empty() {
+        String::new()
     } else {
-        format!(
-            "the ChatGPT subscription's image allowance is exhausted ({}); no retry was attempted",
-            parts.join("; ")
-        )
-    }
-}
-
-/// The two refusal types the route documents, or nothing.
-fn quota_kind(failure: Option<&Value>) -> Option<&'static str> {
-    match failure?.get("type")?.as_str()? {
-        "usage_limit_reached" => Some("usage_limit_reached"),
-        "usage_not_included" => Some("usage_not_included"),
-        _ => None,
-    }
+        format!(" ({})", parts.join("; "))
+    };
+    error::quota(format!("{reason}{hints}; no retry was attempted"))
 }
 
 /// `retry-after` as a plain number of seconds, when it is one.
@@ -357,17 +343,17 @@ fn token(value: &str, maximum: usize) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use dekopon_provider_sdk::provider::{Header, Response};
+    use dekopon_provider_sdk::provider::{Failure, Header, Response};
     use serde_json::{Value, json};
 
     use super::{MAX_IMAGE_BYTES, token};
 
     fn project(response: Response) -> Result<Value, crate::error::ProviderError> {
-        super::project(response, |bytes| {
+        super::project(response, |bytes, result| {
             assert!(crate::b64::starts_with_png_signature(
                 str::from_utf8(bytes).unwrap()
             ));
-            Ok(())
+            Ok(result)
         })
     }
     use crate::b64::tests::encode;
@@ -533,6 +519,7 @@ mod tests {
         for (body, expected) in cases {
             let error = project(ok(&body, Vec::new())).expect_err("refused");
             assert_eq!(error.code(), RESPONSE_INVALID, "{body:.40}");
+            assert_eq!(Failure::code(&error).status().get(), 5);
             assert!(
                 error.message().contains(expected),
                 "{body:.40}: {}",
@@ -558,9 +545,9 @@ mod tests {
             let payload = encode(&raw);
             let body = format!(r#"{{"data":[{{"b64_json":"{payload}"}}]}}"#);
             let mut calls = 0;
-            let result = super::project(ok(&body, Vec::new()), |_| {
+            let result = super::project(ok(&body, Vec::new()), |_, result| {
                 calls += 1;
-                Ok(())
+                Ok(result)
             });
             assert_eq!(calls, usize::from(bytes == MAX_IMAGE_BYTES));
             if bytes == MAX_IMAGE_BYTES {
@@ -585,12 +572,12 @@ mod tests {
                 headers: vec![],
                 body,
             },
-            |bytes| {
+            |bytes, result| {
                 calls += 1;
                 assert!((start..end).contains(&(bytes.as_ptr() as usize)));
                 assert!(bytes.as_ptr() as usize + bytes.len() <= end);
                 assert_eq!(bytes, pixel().as_bytes());
-                Ok(())
+                Ok(result)
             },
         )
         .unwrap();
@@ -600,19 +587,20 @@ mod tests {
 
     #[test]
     fn statuses_map_onto_the_taxonomy() {
-        for (status, body, expected) in [
-            (400, INVALID_REQUEST, REFUSED),
-            (401, "", UPSTREAM_UNAUTHORIZED),
-            (403, "", UPSTREAM_UNAUTHORIZED),
-            (404, "", UPSTREAM_REJECTED),
-            (409, "", UPSTREAM_REJECTED),
-            (429, USAGE_LIMIT_REACHED, UPSTREAM_QUOTA),
-            (429, USAGE_NOT_INCLUDED, UPSTREAM_QUOTA),
-            (429, "", UPSTREAM_QUOTA),
-            (500, "", UPSTREAM_FAILURE),
-            (502, "", UPSTREAM_FAILURE),
-            (503, "", UPSTREAM_FAILURE),
-            (302, "", UPSTREAM_FAILURE),
+        for (status, body, expected, exit) in [
+            (400, INVALID_REQUEST, REFUSED, 1),
+            (401, "", UPSTREAM_UNAUTHORIZED, 1),
+            (403, "", UPSTREAM_UNAUTHORIZED, 1),
+            (403, INVALID_REQUEST, REFUSED, 1),
+            (404, "", UPSTREAM_REJECTED, 1),
+            (409, "", UPSTREAM_REJECTED, 1),
+            (429, USAGE_LIMIT_REACHED, UPSTREAM_QUOTA, 75),
+            (429, USAGE_NOT_INCLUDED, UPSTREAM_QUOTA, 1),
+            (429, "", UPSTREAM_QUOTA, 75),
+            (500, "", UPSTREAM_FAILURE, 5),
+            (502, "", UPSTREAM_FAILURE, 5),
+            (503, "", UPSTREAM_FAILURE, 5),
+            (302, "", UPSTREAM_FAILURE, 1),
         ] {
             let error = project(Response {
                 status,
@@ -621,6 +609,7 @@ mod tests {
             })
             .expect_err("not a success");
             assert_eq!(error.code(), expected, "{status}");
+            assert_eq!(Failure::code(&error).status().get(), exit, "{status}");
         }
     }
 
@@ -646,8 +635,8 @@ mod tests {
         assert_eq!(failed.code(), UPSTREAM_FAILURE);
         assert_eq!(
             failed.message(),
-            "the image route answered HTTP 500 (server_error: The server had an error.); this may \
-             be transient"
+            "the image route answered HTTP 500 (server_error: The server had an error.); an image \
+             may have been made and counted. Another call may pay for a second one"
         );
 
         // `code` is preferred, `type` is the fallback, and an unexpected type for either field
@@ -665,8 +654,7 @@ mod tests {
             numeric_code.message()
         );
 
-        // The three statuses that have a sentence of their own keep it: re-login and quota are
-        // operator facts, and upstream's prose adds nothing a caller could act on.
+        // 401 and 429 never quote upstream prose.
         let unauthorized = project(refused(401, INVALID_REQUEST)).expect_err("unauthorized");
         assert_eq!(unauthorized.code(), UPSTREAM_UNAUTHORIZED);
         assert!(!unauthorized.message().contains("safety system"));
@@ -674,6 +662,38 @@ mod tests {
         assert_eq!(quota.code(), UPSTREAM_QUOTA);
         assert!(quota.message().contains("usage_limit_reached"));
         assert!(!quota.message().contains("Upgrade or try again later"));
+    }
+
+    #[test]
+    fn forbidden_quotes_only_a_non_safety_reason() {
+        let denied = project(refused(
+            403,
+            r#"{"error":{"code":"access_denied","message":"images\n disabled"}}"#,
+        ))
+        .unwrap_err();
+        assert_eq!(denied.code(), UPSTREAM_UNAUTHORIZED);
+        assert_eq!(Failure::code(&denied).status().get(), 1);
+        assert_eq!(
+            denied.message(),
+            "the image route refused access with HTTP 403 (access_denied: images disabled)"
+        );
+        let safety = project(refused(400, INVALID_REQUEST)).unwrap_err();
+        for body in [
+            INVALID_REQUEST,
+            r#"{"error":{"code":"denied","type":"content_policy_violation","message":"blocked"}}"#,
+        ] {
+            let blocked = project(refused(403, body)).unwrap_err();
+            assert_eq!(blocked.code(), REFUSED);
+            assert_eq!(blocked.message(), safety.message());
+        }
+        for (status, body) in [(401, INVALID_REQUEST), (403, "")] {
+            let error = project(refused(status, body)).unwrap_err();
+            assert_eq!(error.code(), UPSTREAM_UNAUTHORIZED);
+            assert_eq!(
+                error.message(),
+                "credential rejected; the operator must re-login the gpt-image credential"
+            );
+        }
     }
 
     #[test]
@@ -843,16 +863,30 @@ mod tests {
         .expect_err("quota");
         assert_eq!(
             bare.message(),
-            "the image route reported a quota limit; no retry was attempted"
+            "the image service is rate limited; no retry was attempted"
         );
 
-        let typed_only = project(Response {
+        let retry = vec![Header::text("retry-after", "20").unwrap()];
+        let limited = project(Response {
             status: 429,
-            headers: Vec::new(),
+            headers: retry.clone(),
+            body: Vec::new(),
+        })
+        .unwrap_err();
+        assert_eq!(
+            limited.message(),
+            "the image service is rate limited (retry after 20 seconds); no retry was attempted"
+        );
+        let excluded = project(Response {
+            status: 429,
+            headers: retry,
             body: USAGE_NOT_INCLUDED.as_bytes().to_vec(),
         })
-        .expect_err("quota");
-        assert!(typed_only.message().contains("usage_not_included"));
+        .unwrap_err();
+        assert_eq!(
+            excluded.message(),
+            "this ChatGPT plan does not include images; waiting will not help"
+        );
     }
 
     /// Echoed metadata is decorative, so anything that is not a short identifier-shaped token is

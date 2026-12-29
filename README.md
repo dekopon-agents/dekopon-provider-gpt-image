@@ -70,26 +70,27 @@ compatibility switches. See [the example](examples/chat-image-studio/README.md).
 
 ## Errors
 
+Ask before spending quota again. A result line without an attached file means the image was
+made and counted, but attachment failed. The broker can replace the provider's error with its
+own refusal. The result line stays on stdout.
+
 | Code | When |
 |---|---|
 | `invalid-input` | invalid fields, prompt, reference count/syntax/type, or HTTP request size |
-| `upstream-unauthorized` | 401/403; operator must re-login the image credential |
-| `upstream-quota` | 429, with validated quota/reset hints when present |
-| `refused` | OpenAI's safety system blocked the request (`moderation_blocked` or `content_policy_violation`); final, a fixed sentence, no upstream quotation |
+| `upstream-unauthorized` | 401 or unexplained 403 requires operator re-login. Other access refusals include the 403 reason. |
+| `upstream-quota` | 429 without a usage type means rate limiting. `usage_limit_reached` means the allowance is exhausted. Both exit 75 with validated hints when present. For `usage_not_included` (exit 1), waiting will not help. |
+| `refused` | The safety system blocked the request (`moderation_blocked` or `content_policy_violation`), including on 403. The decision is final. |
 | `upstream-rejected` | other 4xx, with bounded upstream code/message |
-| `upstream-failure` | other non-success status, transport failure or HTTP denial |
-| `response-invalid` | invalid JSON/base64/PNG or contradictory output format |
-| `response-too-large` | decoded output exceeds 8 MiB, or HTTP response exceeds host allowance |
-| `asset-failure` | asset open/read/allocate/write/attach failed; stable host code only |
+| `upstream-failure` | 5xx, timeout, protocol or internal transport error (exit 5) may have spent quota. DNS, connect and TLS failures occur before sending. Also covers HTTP denial and other unexpected statuses. |
+| `response-invalid` | unusable success response, including invalid JSON/base64/PNG or contradictory format (exit 5). An image may have been made and counted. |
+| `response-too-large` | A decoded image over 8 MiB was made and counted. Asking for a simpler picture counts again. Also covers the separate HTTP response limit. |
+| `asset-failure` | asset open/read/allocate/write/attach failed. Only the stable host code is included. |
 
-Non-401/403/429/`refused` refusals quote only the upstream error code/type and message, with
-control characters removed and a 240-character bound. Bodies beyond 64 KiB are not parsed for that
-quotation. `refused` carries none of it, on purpose: the point is not that revising the prompt or
-images cannot work, it is that the agent must not be handed a reason to rephrase around a safety
-decision, which is exactly how a refusal gets circumvented. `image --help` says so before the word
-is ever called. The broker echo-scans streamed responses; host diagnostic text and credentials are
-never forwarded by the component. An asset failure after the POST does not imply the paid action
-was undone. Nothing retries automatically.
+Except for 401, 429 and safety refusals, errors can quote the upstream error code/type and
+message, with control characters removed and a 240-character bound. Bodies beyond 64 KiB are
+not parsed for that quotation. Safety refusals always use the same fixed sentence. Never retry
+or rephrase a blocked request. The broker scans streamed responses for credential echoes, and
+the provider omits host diagnostics. Nothing retries automatically.
 
 ## Broker configuration
 

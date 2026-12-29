@@ -25,7 +25,7 @@ To make the whole picture move, ask one edit for all the frames: use the prompt 
     name = "image",
     version,
     about = "Generate and edit images with GPT Image",
-    long_about = "Generate and edit images with GPT Image. Each call draws the whole picture again, takes 20 to 40 seconds and uses up a small quota. Scenes and characters come out well; words, numbers and exact positions only roughly right. For anything that moves, draw all frames in one call: `image generate --help` shows how. A chart, plain shapes or a movement along a path come out exact and smoother when code in a VM draws them, if you have `ssh`. A `refused` result means the safety system blocked the request; that decision is final, so do not retry it or rephrase the prompt and try again."
+    long_about = "Generate and edit images with GPT Image. Each call redraws the picture in 20 to 40 seconds and uses a small quota. Result without a file? The image was made and counted but failed to attach. Scenes and characters work well. Text, numbers and positions are approximate. For motion, draw all frames in one call. See `image generate --help`. For exact charts, shapes or smooth paths, use code in a VM via `ssh` if available. A `refused` result means the safety system blocked the request; that decision is final, so do not retry it or rephrase the prompt and try again."
 )]
 pub struct Image {
     #[command(subcommand)]
@@ -151,10 +151,11 @@ mod tests {
         assert_holds(
             &page,
             &[
-                "Each call draws the whole picture again, takes 20 to 40 seconds and uses up a small quota.",
-                "Scenes and characters come out well; words, numbers and exact positions only roughly right.",
-                "For anything that moves, draw all frames in one call: `image generate --help` shows how.",
-                "A chart, plain shapes or a movement along a path come out exact and smoother when code in a VM draws them, if you have `ssh`.",
+                "Each call redraws the picture in 20 to 40 seconds and uses a small quota.",
+                "Result without a file? The image was made and counted but failed to attach.",
+                "Scenes and characters work well. Text, numbers and positions are approximate.",
+                "For motion, draw all frames in one call. See `image generate --help`.",
+                "For exact charts, shapes or smooth paths, use code in a VM via `ssh` if available.",
                 "A `refused` result means the safety system blocked the request; that decision is final, so do not retry it or rephrase the prompt and try again.",
             ],
         );
