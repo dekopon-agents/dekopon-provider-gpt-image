@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-29
+
+- Report when image generation may already have spent quota (#28)
+
+## [0.8.0] - 2026-12-28
+
+- Release from main, without a pull request (#26)
+- Propagate GPT Image cassette failures to the calling tests (#27)
+
 ## [0.7.0] - 2026-12-25
 
 ### Changed
