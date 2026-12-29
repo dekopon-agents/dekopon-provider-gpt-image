@@ -1,88 +1,34 @@
-# dekopon-brokerd — the only process in this example that holds any authority.
-#
-# It owns the socket, policy, constraint sets, the ChatGPT credential file, and the audit log. The
-# gateway holds none of those; it holds Slack credentials and access to a model endpoint.
-#
-# Hygiene, all checked at startup and all fatal:
-#   chmod 0600 broker.yaml policies.cedar
-#   chmod 0600 broker-credentials.yaml        # 0o077 — group/world *readable* is refused too
-#   chmod 0700 ~/.local/run/dekopon
-#   chmod 0700 ~/.config/dekopon && chmod 0600 ~/.config/dekopon/chatgpt-auth.gpt-image.json
-# Every relative path below resolves against this file's own directory, so the example runs from a
-# checkout without editing repository paths. The absolute `/home/you/...` paths are runtime state
-# and are the ones to change.
 apiVersion: dekopon.dev/brokerd/v1alpha1
-
-socketPath: /home/you/.local/run/dekopon/broker.sock
-
-brokerPrincipal: local-broker
-policyRevision: chat-image-studio-2026-09
-
-# Copy broker-credentials.yaml.example, point it at the auth file, and `chmod 600` it. Startup fails
-# closed if it is missing, group-readable, or names no `chatgpt-gpt-image`.
-credentialsPath: broker-credentials.yaml
+socketPath: broker.sock
 policiesPath: policies.cedar
-
-# This deployment's provider set is fixed and checked in. A capability typo is a mistake, not an
-# anticipation, so refuse startup instead of warning.
+secretMapPath: secret-map.yaml
 strict: true
-
-providers:
-  # The checked-in component: two capabilities, one POST each, one host.
-  # It must be a regular single-link file owned by this UID under owner-controlled directories.
-  - ../../gpt-image-provider.wasm
-  # Delivery additionally requires the independent asset provider and its asset.send grant.
-  # Install/configure that provider using its own release documentation before enabling delivery.
+providers: [gpt-image-provider.wasm]
 
 assets:
-  # Create broker-owned mode 0700. Startup clears stale entries; outputs are temporary.
-  rootPath: /home/you/.local/share/dekopon/assets
+  rootPath: assets
   maxInFlightBytes: 67108864
-
-# No large JSON/frame/request override: images travel out of band. Streamed HTTP responses still
-# obey the response grant, so retain 12 MiB for the upstream JSON containing an 8 MiB PNG as base64.
 hostLimits:
   maxHttpResponseBytes: 12582912
   maxTimeoutMs: 300000
 
+# Use the gateway's UID. Any process with this UID can attest these subjects.
 identities:
-  # 501 is the server's own UID, which is what the owner-only socket currently permits. Change it to
-  # your own (`id -u`). In this single-UID deployment the attestor grant buys attribution and
-  # deny-by-default scoping, not process isolation.
   - uid: 501
     principal: dekopon-gatewayd
-    actor:
-      type: service
-      principal: dekopon-gatewayd
     attestor:
-      # Segment-boundary prefixes, service name first. This lets the gateway name Slack subjects in
-      # this workspace; it resolves none of them to a principal.
-      namespaces: [slack.t0123abcd]
-      chatScopes:
-        - breadth: transportWide
-          kind: slack
-          transport: workspace-slack
+      namespaces: ["drn:slack:user:t0123abcd:*"]
+principals:
+  artist:
+    subjects: [drn:slack:user:t0123abcd:u0123abcd]
 
-identityMappings:
-  # The only place a Slack user becomes a principal. An unmapped sender reaches nothing.
-  - subject: slack.t0123abcd.u0123abcd
-    principal: artist
+agents:
+  chat-image-studio:
+    credentials:
+      gpt-image: [drn:secret:chatgpt/studio]
 
-constraintSets:
-  # One entry per capability policy may reach. A capability with no entry is denied
-  # `unconstrained-capability` before Cedar is consulted. Effect and risk must match the
-  # component's manifest byte for byte or the broker refuses to start. (`idempotency` was removed
-  # end to end in dekopon 0.13.0; constraint sets decode with `deny_unknown_fields`, so a retained
-  # line here is a startup refusal.)
-  #
-  # `timeoutMs: 240000` is sized for generation taking tens of seconds and occasionally minutes: the
-  # route sets no timeout of its own. `maxRequests: 1` is the whole HTTP budget — one POST per
-  # invocation, and a component that tried a second call would be denied mid-invocation.
-  gpt-image.generate:
-    provider: gpt-image
-    effect: external-write
-    risk: Medium
-    credential: chatgpt-gpt-image
+capabilities:
+  gpt-image:
     constraints:
       timeoutMs: 240000
       http:
@@ -93,30 +39,7 @@ constraintSets:
         maxResponseBytes: 12582912
         allowPlaintextLoopback: false
       asset: { attach: true }
-  gpt-image.edit:
-    provider: gpt-image
-    effect: external-write
-    risk: Medium
-    credential: chatgpt-gpt-image
-    constraints:
-      timeoutMs: 240000
-      http:
-        allowedHosts: [chatgpt.com]
-        allowedMethods: [POST]
-        maxRequests: 1
-        maxRequestBytes: 1048576
-        maxResponseBytes: 12582912
-        allowPlaintextLoopback: false
-      asset: { attach: true }
-
-# Optional, and the only way to keep audit past a restart: since 0.13.0 the audit record is the
-# `broker.decision`/`broker.execution` log record, on stdout as JSON always and as an OTLP log record
-# when `telemetry` names a receiver. There is no on-disk audit sink. The ingest token is read from
-# OTEL_EXPORTER_OTLP_HEADERS by the SDK and never appears in this file. `broker.credential.refresh`
-# with `outcome=rotated` is the span that proves the broker is refreshing its own ChatGPT token.
-# telemetry:
-#   endpoint: http://127.0.0.1:5080/api/default
-#   transport: http
-#   serviceName: dekopon-brokerd
-#   exportTimeoutMs: 5000
-#   telemetryPayloads: false
+    capabilities:
+      # Each secret binding limits its POST to the corresponding exact path.
+      gpt-image.generate: {}
+      gpt-image.edit: {}

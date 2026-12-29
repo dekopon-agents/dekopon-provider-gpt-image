@@ -8,6 +8,9 @@ Billing uses a ChatGPT subscription, not a platform API key: this calls the rout
 **One invocation is one POST, with no retry.** Repeating a call creates another image and spends
 more quota. No live paid calls are needed by the tests.
 
+[Run the chat image studio offline](examples/chat-image-studio/README.md#first-offline-exercise)
+to try both commands with a local broker, synthetic subscription and sample attachments.
+
 ## Commands and capabilities
 
 ```console
@@ -65,9 +68,6 @@ output a reference and adds an `assetNote` naming its reference, content type an
 Use the separate asset provider's send command, authorized by **`asset.send`**, to deliver it.
 Generation/editing alone does **not** deliver anything. A failed invocation admits no asset effects.
 
-Old `providerAttachments` and `chatAssetInputs` route configuration must be removed; they are not
-compatibility switches. See [the example](examples/chat-image-studio/README.md).
-
 ## Errors
 
 Ask before spending quota again. A result line without an attached file means the image was
@@ -94,50 +94,18 @@ the provider omits host diagnostics. Nothing retries automatically.
 
 ## Broker configuration
 
-The component never sets `authorization` or `chatgpt-account-id`. The broker injects them for the
-credential's bound destinations and refuses those headers from guests. Use a separate broker-owned
-`chatgptSubscription` credential family, not the gateway model's auth file:
+Start with the [studio broker](examples/chat-image-studio/broker.yaml). Its `secretMapPath`
+points to a private [secret map](examples/chat-image-studio/secret-map.yaml.example).
+The broker owns the `chatgptSubscription` login and rotates it independently of gateway model
+authentication. It injects `authorization` and `chatgpt-account-id` only for bound requests.
+The component never receives the credential.
 
-```console
-dekopon-gatewayd auth chatgpt login --auth-file ~/.config/dekopon/chatgpt-auth.gpt-image.json
-```
-
-The broker owns rotation. Never point broker and gateway at the same credential file.
-
-Both image capabilities need HTTP **and attach** grants:
-
-```yaml
-assets:
-  rootPath: /var/lib/dekopon-assets  # broker-owned directory, mode 0700
-  maxInFlightBytes: 67108864
-hostLimits:
-  maxHttpResponseBytes: 12582912
-  maxTimeoutMs: 300000
-constraintSets:
-  gpt-image.generate:              # gpt-image.edit has the same shape
-    provider: gpt-image
-    effect: external-write
-    risk: Medium
-    credential: chatgpt-gpt-image
-    constraints:
-      timeoutMs: 240000
-      http:
-        allowedHosts: [chatgpt.com]
-        allowedMethods: [POST]
-        maxRequests: 1
-        maxRequestBytes: 1048576
-        maxResponseBytes: 12582912
-        allowPlaintextLoopback: false
-      asset: { attach: true }
-```
-
-No multi-megabyte JSON input/output/frame overrides are required. Request asset parts use asset
-limits; HTTP `maxRequestBytes` bounds literal bytes and headers. **Streamed responses still obey
-HTTP `maxResponseBytes`**, so retain the 12 MiB response grant and process ceiling for an 8 MiB PNG
-in a base64 JSON response. The default 4 MiB HTTP response ceiling is insufficient. The broker must
-have its assets directory configured; it owns spooling and in-flight disk accounting. The timeout
-ceiling admits the four-minute capability timeout. Leave the per-store memory default unchanged.
-Explicit delivery needs the asset provider, a matching `asset.send` constraint set and Cedar grant.
+The studio selects the secret under `agents.chat-image-studio.credentials.gpt-image`.
+Both commands inherit the HTTP and attachment limits in `capabilities.gpt-image.constraints`,
+with separate exact POST bindings and [Cedar permits](examples/chat-image-studio/policies.cedar).
+Keep the 12 MiB HTTP response grant and host ceiling for an 8 MiB PNG in base64 JSON.
+See [subscription setup and reuse](examples/chat-image-studio/README.md#broker-subscription)
+and [optional delivery](examples/chat-image-studio/README.md#optional-delivery).
 
 ## Upstream facts and limits of testing
 
