@@ -1,173 +1,151 @@
-# dekopon-provider-gpt-image
+# GPT Image for Dekopon
 
-GPT Image generation and editing for [Dekopon](https://github.com/dekopon-agents/dekopon), as a
-WebAssembly component. Version 0.7.0 builds against the published core SDK `=0.106.0`
-and requires the streams-only provider world.
-Billing uses a ChatGPT subscription, not a platform API key: this calls the route Codex calls.
+Gives a [Dekopon](https://github.com/dekopon-agents/dekopon) agent `image`: draw a picture from a prompt,
+or redraw up to five that the chat already holds. It spends a ChatGPT subscription, not an API key. It
+calls the route Codex calls, which OpenAI doesn't document and can change. Use your own one account, and
+don't pool several.
 
-**One invocation is one POST, with no retry.** Repeating a call creates another image and spends
-more quota. No live paid calls are needed by the tests.
+## Try it offline
 
-[Run the chat image studio offline](examples/chat-image-studio/README.md#first-offline-exercise)
-to try both commands with a local broker, synthetic subscription and sample attachments.
+No login, chat app or model is needed, only Python 3.11 or newer and
+[Dekopon's programs on your path](https://github.com/dekopon-agents/dekopon#install).
 
-## Commands and capabilities
-
-```console
-image generate --prompt "a tangerine on a cluttered desk, warm afternoon light"
-image edit --image chat-asset:1 --prompt "repaint as a loose watercolour sketch"
-image edit --image chat-asset:1 --image chat-asset:2 --prompt "combine the compositions"
-image generate --prompt -
-image --help
+```sh
+git clone --depth 1 https://github.com/dekopon-agents/dekopon-provider-gpt-image
+cd dekopon-provider-gpt-image
+base=https://github.com/dekopon-agents/dekopon-provider-gpt-image/releases/latest/download
+curl -fsSLO "$base/gpt-image-provider.wasm"
+curl -fsSLO "$base/gpt-image-provider.wasm.sha256"
+chmod go-w gpt-image-provider.wasm
+shasum -a 256 -c gpt-image-provider.wasm.sha256
+python3 examples/chat-image-studio/offline.py
 ```
 
-| Capability | Input | Effect | Risk |
-|---|---|---|---|
-| `gpt-image.generate` | `{prompt, pipedPrompt?}` | external-write | Medium |
-| `gpt-image.edit` | `{prompt, images, pipedPrompt?}` | external-write | Medium |
+It draws and redraws against a pretend ChatGPT on your machine, then takes away the permission to redraw.
+The last line is `image edit refused before HTTP (0 POSTs, 0 attachments)`.
 
-`prompt` is 1–16 KiB of UTF-8 after trimming. `--prompt -` proposes only a pipe marker;
-the authorized invocation reads at most 16 KiB plus one byte from stdin. Empty, non-UTF-8 and
-oversized piped prompts fail before any HTTP or asset operation. `images` contains **one to
-five `chat-asset:<N>` references**, with PNG, JPEG or WebP content types. The broker enforces
-8 MiB decoded per asset and 40 MiB decoded per invocation. Paths, remote URLs and data URLs are
-refused, including by the pure command facade before proposing. Help and proposals never call
-host imports; only authorized `invoke` resolves references.
+## Install
 
-The gateway passes referenced assets out of band; proposal JSON is not rewritten. The component
-opens each reference and uses its validated content type in an `image_url` data-URL string on the
-**upstream HTTP wire only**. Literal JSON segments surround base64 asset parts; the host encodes
-and streams those parts at exact length. Input image bytes never enter guest memory.
+These steps add it to Dekopon's [starter](https://github.com/dekopon-agents/dekopon#try-it). Run them in
+the directory `render.py` made.
 
-There is no `quality`, `size`, `background`, `model`, `n`, or `outputFormat` input. The service
-accepts but ignores the fixed Codex request settings. Steer subject, style, composition and
-orientation through the prompt instead. Both schemas are closed and native validation enforces
-the contract. The command word is `image` because capability-shaped words such as `gpt-image`
-are refused by the shell.
+1. Download the plugin and check it.
 
-## Output: attach is not send
+   ```sh
+   cd providers
+   base=https://github.com/dekopon-agents/dekopon-provider-gpt-image/releases/latest/download
+   curl -fsSLO "$base/gpt-image-provider.wasm"
+   curl -fsSLO "$base/gpt-image-provider.wasm.sha256"
+   chmod go-w gpt-image-provider.wasm
+   shasum -a 256 -c gpt-image-provider.wasm.sha256
+   cd ..
+   ```
 
-The response handle is read once and parsed with `b64_json` **borrowed as `&str`**. The provider
-checks standard base64, decoded size and the PNG signature, then allocates an `image/png` writer
-with base64 storage, writes that borrowed slice and attaches it. It never decodes the full image
-or copies base64 into result JSON. Only the first upstream image is used.
+   For a broker that stays up, [install](https://dekopon-agents.github.io/providers/ship/#install)
+   `ghcr.io/dekopon-agents/provider-gpt-image` by digest instead, with
+   `providerSet: {lockPath: providers.lock.yaml, storePath: store}` in place of `providers:`.
 
-```json
-{
-  "image": {"generationId": "img_…", "bytes": 2174054, "quality": "low", "size": "1024x1536",
-            "background": "opaque", "outputFormat": "png"},
-  "model": "gpt-image-2",
-  "usage": {"inputTokens": 26, "outputTokens": 772, "totalTokens": 798},
-  "requestId": "<x-codex-imagegen-request-id>"
-}
-```
+2. In `broker.yaml`, add this under `providers:`
 
-Optional metadata is omitted when absent or not a bounded identifier-shaped token. `image.bytes`
-is the decoded size. No `attachments` byte envelope is returned. The gateway assigns the attached
-output a reference and adds an `assetNote` naming its reference, content type and stored size.
-Use the separate asset provider's send command, authorized by **`asset.send`**, to deliver it.
-Generation/editing alone does **not** deliver anything. A failed invocation admits no asset effects.
+   ```yaml
+     - providers/gpt-image-provider.wasm
+   ```
 
-## Errors
+   this under `capabilities:`, with its indentation,
 
-Ask before spending quota again. A result line without an attached file means the image was
-made and counted, but attachment failed. The broker can replace the provider's error with its
-own refusal. The result line stays on stdout.
+   ```yaml
+     gpt-image:
+       constraints:
+         timeoutMs: 240000
+         http:
+           allowedHosts: [chatgpt.com]
+           allowedMethods: [POST]
+           maxRequests: 1
+           maxRequestBytes: 1048576
+           maxResponseBytes: 12582912
+         asset: {attach: true}
+       capabilities:
+         gpt-image.generate: {}
+         gpt-image.edit: {}
+   ```
 
-| Code | When |
-|---|---|
-| `invalid-input` | invalid fields, prompt, reference count/syntax/type, or HTTP request size |
-| `upstream-unauthorized` | 401 or unexplained 403 requires operator re-login. Other access refusals include the 403 reason. |
-| `upstream-quota` | 429 without a usage type means rate limiting. `usage_limit_reached` means the allowance is exhausted. Both exit 75 with validated hints when present. For `usage_not_included` (exit 1), waiting will not help. |
-| `refused` | The safety system blocked the request (`moderation_blocked` or `content_policy_violation`), including on 403. The decision is final. |
-| `upstream-rejected` | other 4xx, with bounded upstream code/message |
-| `upstream-failure` | 5xx, timeout, protocol or internal transport error (exit 5) may have spent quota. DNS, connect and TLS failures occur before sending. Also covers HTTP denial and other unexpected statuses. |
-| `response-invalid` | unusable success response, including invalid JSON/base64/PNG or contradictory format (exit 5). An image may have been made and counted. |
-| `response-too-large` | A decoded image over 8 MiB was made and counted. Asking for a simpler picture counts again. Also covers the separate HTTP response limit. |
-| `asset-failure` | asset open/read/allocate/write/attach failed. Only the stable host code is included. |
+   and this at the end, against the left margin. An 8 MiB picture takes 12 MiB in the answer.
 
-Except for 401, 429 and safety refusals, errors can quote the upstream error code/type and
-message, with control characters removed and a 240-character bound. Bodies beyond 64 KiB are
-not parsed for that quotation. Safety refusals always use the same fixed sentence. Never retry
-or rephrase a blocked request. The broker scans streamed responses for credential echoes, and
-the provider omits host diagnostics. Nothing retries automatically.
+   ```yaml
+   assets:
+     rootPath: broker-assets
+     maxInFlightBytes: 67108864
+   hostLimits:
+     maxHttpResponseBytes: 12582912
+     maxTimeoutMs: 300000
+   secretMapPath: secret-map.yaml
+   agents:
+     starter:
+       credentials:
+         gpt-image: [drn:secret:chatgpt/studio]
+   ```
 
-## Broker configuration
+3. Sign the broker in to ChatGPT, as the user the broker runs as. It needs a login of its own: the
+   gateway can't share the file, even for the same account. In the starter the gateway runs as you and could
+   read it: to use this for real, run the broker as a user of its own.
 
-Start with the [studio broker](examples/chat-image-studio/broker.yaml). Its `secretMapPath`
-points to a private [secret map](examples/chat-image-studio/secret-map.yaml.example).
-The broker owns the `chatgptSubscription` login and rotates it independently of gateway model
-authentication. It injects `authorization` and `chatgpt-account-id` only for bound requests.
-The component never receives the credential.
+   If the broker already has a secret map, don't run the download below: it replaces the file. Add the entry
+   by hand. If it already has a ChatGPT login, add only the two `bindings` rows to that entry and use its name
+   under `credentials`. Never list one login file twice.
 
-The studio selects the secret under `agents.chat-image-studio.credentials.gpt-image`.
-Both commands inherit the HTTP and attachment limits in `capabilities.gpt-image.constraints`,
-with separate exact POST bindings and [Cedar permits](examples/chat-image-studio/policies.cedar).
-Keep the 12 MiB HTTP response grant and host ceiling for an 8 MiB PNG in base64 JSON.
-See [subscription setup and reuse](examples/chat-image-studio/README.md#broker-subscription)
-and [optional delivery](examples/chat-image-studio/README.md#optional-delivery).
+   The broker empties `broker-assets` every time it starts. The gateway keeps the chat's pictures in
+   `assets`, so never give both the same directory.
 
-## Upstream facts and limits of testing
+   ```sh
+   mkdir -m 700 broker-assets
+   curl -fsSL https://raw.githubusercontent.com/dekopon-agents/dekopon-provider-gpt-image/main/examples/chat-image-studio/secret-map.yaml.example |
+     sed "s|/home/you/studio|$PWD|" >secret-map.yaml
+   chmod 600 secret-map.yaml
+   dekopon-gatewayd auth chatgpt login --auth-file "$PWD/chatgpt.json"
+   ```
 
-The owner may set `providerSettings.gpt-image.baseUrl`; it defaults to
-`https://chatgpt.com/backend-api/codex`. Generation appends `/images/generations` and editing
-appends `/images/edits`, preserving a configured path prefix. This is an owner setting, not a
-model input or CLI flag. Invalid bases (including userinfo, query, fragment, or non-HTTP schemes)
-fail before requests. Broker destination grants and credential bindings still apply unchanged.
+   If your broker's settings are a folder of files, keep the secret map and the login outside it.
 
-Requests use model
-`gpt-image-2`. The fixed Codex shape is JSON in/out, no SSE, polling, partial images or follow-up
-URL download. This undocumented first-party route was researched against `openai/codex` at
-`ea53c8d`. Historical live observations on 2026-09-10: 23–37-second calls, server-chosen PNG
-quality/size, and ~1,500 input tokens for one 2.4 MB reference image. These are observations, not
-service guarantees. Single-account use only; do not pool credentials.
+4. Add this to `policies.cedar`. It lets `alice` use both commands through the agent `starter`.
 
-Native injected-transport tests pin exact one- and five-image HTTP bodies and fixed composed lengths,
-one POST/no retry, output attachment sequencing, failure short-circuiting, bounded metadata and
-borrowed payload addresses. A counting allocator covers an approximately 8 MiB output with five
-input references and metadata-only stdout. Real-component conformance checks the imports and
-rejection of invalid piped prompts and settings without a paid call. Real-component cassettes also
-check streamed image references, Content-Length and output asset bytes. These tests do not prove
-live upstream support, cross-UID transfer, or chat delivery.
+   ```cedar
+   @id("starter-gpt-image")
+   permit(principal == Dekopon::Principal::"alice",
+          action in [Dekopon::Action::"gpt-image.generate", Dekopon::Action::"gpt-image.edit"],
+          resource == Dekopon::Provider::"gpt-image")
+   when { context has via && context.via == "dekopon-gatewayd"
+        && context has agent && context.agent == "starter" };
+   ```
 
-## Build and validate
+5. In `catalog.yaml`, the agent's `instructions` say it has one command
+   and nothing else. Change both: it can also run
+   `image`, starting with `image --help`.
 
-The SDK and testkit use exact crates.io `=0.106.0` pins. Toolchain:
-Rust 1.98.1, wasm-tools 1.264.0. The SDK owns the world and imports
-`dekopon:stdio/streams@0.1.0`, `dekopon:http/client@1.1.0` and
-`dekopon:asset/asset@0.1.0` and `dekopon:settings/config@0.1.0`. No WIT mirror is kept.
+6. Check the files, start the broker and the gateway as the starter shows, and ask.
 
-```console
-../provider-workflows/build.sh
-cargo fmt --all -- --check
-cargo deny --all-features check bans licenses sources advisories
-cargo clippy --all-targets --locked -- -D warnings
-cargo clippy --locked --target wasm32-unknown-unknown --lib -- -D warnings
-DEKOPON_PROVIDER_COMPONENT="$PWD/gpt-image-provider.wasm" cargo test --locked
-```
+   ```sh
+   dekopon-brokerd check --materialized broker.yaml
+   dekopon-gatewayd fauxlack post --from alice --in dalice 'Draw a tangerine on a cluttered desk.'
+   ```
 
-CI calls `dekopon-agents/provider-workflows` at `@main`, check `ci / validate`:
-lint/policy checks, component inspection, native and real-component tests, and an SBOM.
-The build script writes `gpt-image-provider.wasm` and its checksum; neither is committed.
+The agent answers with a reference such as `chat-asset:1`. The picture is made, and nobody has been sent
+it. To send pictures, add the [asset plugin](https://github.com/dekopon-agents/dekopon-provider-asset) and
+permit `asset.send`. In Slack, the app needs `files:read` to see pictures people attach and
+`files:write` to send one.
 
-Authored synthetic cassette v1 fixtures in `tests/cassettes/gpt-image` exercise real-component
-generation and editing with exact HTTPS request capture and attached PNG readback. Editing uses
-two one-pixel references through the `images` array. The base64 decoder is a test-only dependency; the guest still keeps
-the response payload encoded. No live vendor calls or credentials are used.
+[examples/chat-image-studio](examples/chat-image-studio) is a whole setup for Slack direct messages, with
+instructions for an agent that only draws.
 
-## Releases
+## What it leaves open
 
-Tags publish the component, checksum, SBOM and provenance plus the OCI artifact
-`ghcr.io/dekopon-agents/provider-gpt-image`. The shared workflow attests **component and SBOM files**,
-not the OCI manifest. Verify the downloaded component:
+- A call that times out, or whose picture can't be attached, may still have used your allowance. Nothing
+  is tried again by itself. On 10 September 2026 a call took 23 to 37 seconds, and a 2.4 MB picture to
+  redraw counted as about 1,500 input tokens.
+- Prompts and pictures go to OpenAI under your account.
 
-```console
-gh attestation verify gpt-image-provider.wasm --repo dekopon-agents/dekopon-provider-gpt-image
-```
+## Licence
 
-Bind its verified SHA-256 to the immutable OCI manifest's sole WASM layer; do not claim the
-manifest itself is attested. Release builds independently reproduce before publication.
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), as you choose.
 
-## License
-
-MIT or Apache-2.0, at your option.
+Report a security hole [privately, in the main repository](https://github.com/dekopon-agents/dekopon/security/advisories/new),
+not in a public issue.

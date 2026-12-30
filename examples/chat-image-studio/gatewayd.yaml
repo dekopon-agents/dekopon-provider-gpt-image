@@ -13,7 +13,6 @@ transports:
     # Variable names only. Reading Slack attachments requires files:read.
     appTokenEnv: DEKOPON_GATEWAYD_SLACK_APP_TOKEN
     botTokenEnv: DEKOPON_GATEWAYD_SLACK_BOT_TOKEN
-    experience: agent
 
 models:
   - name: local-reasoning

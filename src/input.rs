@@ -1,5 +1,3 @@
-//! Strict native validation of metadata-only inputs. No host imports run here.
-
 use crate::error::ProviderError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -21,7 +19,6 @@ const MAX_ECHOED_DETAIL: usize = 200;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ImageRequest {
     pub(crate) prompt: String,
-    /// References only, never image bytes; empty for generate.
     pub(crate) images: Vec<String>,
 }
 
@@ -36,7 +33,6 @@ pub struct GenerateInput {
     pub piped_prompt: bool,
 }
 
-// Schema-only item type: execution keeps Vec<String> and repeats stricter reference validation.
 #[derive(JsonSchema)]
 #[schemars(transparent)]
 #[expect(
@@ -124,7 +120,7 @@ pub(crate) fn validate_prompt(prompt: &str) -> Result<(), ProviderError> {
     Ok(())
 }
 
-/// Also called by the pure command facade so data URLs never enter a proposal.
+// Called before the proposal too, so that a data URL never enters one.
 pub(crate) fn validate_images(images: &[String]) -> Result<(), ProviderError> {
     if images.is_empty() || images.len() > MAX_IMAGES {
         return Err(error::invalid_input(format!(

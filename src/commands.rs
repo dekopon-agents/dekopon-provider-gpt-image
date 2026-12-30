@@ -1,17 +1,14 @@
-//! Pure image command grammar. Piped text is represented only by a marker until invocation.
 use clap::{Args, Parser, Subcommand};
 use dekopon_provider_sdk::provider::{Proposal, Usage};
 
 use crate::{Edit, Generate, GptImage, input};
 
-/// Ends `image generate --help`: how one call becomes a GIF.
 const GENERATE_GIF: &str = r#"To make a GIF, draw all its frames in one call, so that the subject and the place stay the same. Put your own subject and movement in place of the penguin's, and say what moves and how far, or most of the picture stands still:
   image generate --prompt "A 3x3 sprite sheet, nine equal square frames without borders, of a penguin in a yellow scarf doing a happy dance on ice. Same camera, same size and same background in every frame, a small step of the movement in each, and the last frame leads back into the first, a smooth loop."
 
 Then cut that picture, chat-asset:N, into the GIF, where you have `raster`:
   raster gif chat-asset:N --grid 3x3 --delay 120"#;
 
-/// Ends `image edit --help`: what an edit can disturb, and how one becomes a GIF.
 const EDIT_GIF: &str = r#"An edit redraws the whole picture, so small things elsewhere in it can change.
 
 To make one thing in a photo blink or change, edit it once, then join the photo and the edit, where you have `raster`. Here the photo is chat-asset:1 and the edit chat-asset:2; --resize takes the `size` in the edit's result, so that both frames fit:
@@ -25,8 +22,8 @@ To make the whole picture move, ask one edit for all the frames: use the prompt 
     name = "image",
     version,
     about = "Generate and edit images with GPT Image",
-    // The long page has a byte limit, so only the short one lists the options. The template
-    // applies to both pages and clap's own list can't be hidden from one, hence `after_help`.
+    // The long page has a byte limit, so only the short one lists the options. The template applies
+    // to both and clap's own list can't be hidden from one, hence `after_help`.
     help_template = "{about-with-newline}\n{usage-heading} {usage}\n\nCommands:\n{subcommands}{after-help}",
     after_help = "Options:\n  -h, --help     Print help (see more with '--help')\n  -V, --version  Print version",
     after_long_help = "",

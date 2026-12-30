@@ -1,18 +1,10 @@
-//! The only base64 this guest performs: a validity scan, a length computation, and twelve bytes.
-//!
-//! A decoder is deliberately absent. The response carries an image as base64 inside JSON, up to
-//! ~11 MiB of it, and the guest runs in a 64 MiB store. Decoding it would double the blob for no
-//! purpose: the bytes are re-encoded by the gateway's attachment path anyway, the only property
-//! worth checking is the PNG signature, and that lives in the first eight bytes — twelve
-//! characters' worth of the first sixteen.
+// There is no decoder here on purpose: a response holds up to 11 MiB of base64, the guest has a 64
+// MiB store, and the first twelve bytes are enough to see a PNG's signature.
 
-/// The eight-byte PNG signature every PNG file starts with.
 pub(crate) const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
 
-/// Characters decoded for the signature check: four groups of four, twelve bytes out.
 const PREFIX_CHARACTERS: usize = 16;
 
-/// Returns the 6-bit value of one standard base64 alphabet character.
 const fn sextet(character: u8) -> Option<u8> {
     Some(match character {
         b'A'..=b'Z' => character - b'A',
@@ -24,12 +16,7 @@ const fn sextet(character: u8) -> Option<u8> {
     })
 }
 
-/// Whether `value` is standard base64: alphabet characters, then at most two `=` of padding.
-///
-/// Scanning the whole string rather than sampling it buys two things the rest of the guest relies
-/// on. A string in this alphabet needs no JSON escaping, so the serialized envelope is exactly the
-/// skeleton plus the string's own length and the ceiling arithmetic is exact rather than a guess.
-/// And the gateway, which does decode, cannot be handed something that fails there instead of here.
+// Every character is checked, so that whoever decodes it later cannot fail on what passed here.
 pub(crate) fn is_standard(value: &str) -> bool {
     let bytes = value.as_bytes();
     if bytes.is_empty() {
@@ -39,8 +26,6 @@ pub(crate) fn is_standard(value: &str) -> bool {
     if padding > 2 {
         return false;
     }
-    // Padding exists only to complete a four-character group, so a padded string is a whole number
-    // of groups long and an unpadded one may end in a partial group.
     if padding > 0 && !bytes.len().is_multiple_of(4) {
         return false;
     }
@@ -49,10 +34,6 @@ pub(crate) fn is_standard(value: &str) -> bool {
         .all(|byte| sextet(*byte).is_some())
 }
 
-/// Returns the number of bytes `value` decodes to, without decoding it.
-///
-/// `None` when the length cannot be a base64 encoding of anything: a final group of one character
-/// carries six bits, which no byte boundary can use.
 pub(crate) fn decoded_len(value: &str) -> Option<usize> {
     let length = value.len();
     let padding = value
@@ -73,10 +54,6 @@ pub(crate) fn decoded_len(value: &str) -> Option<usize> {
     }
 }
 
-/// Decodes the first twelve bytes and reports whether they open with the PNG signature.
-///
-/// Sixteen characters decode to exactly twelve bytes with no partial group and no padding to
-/// consider, so this reads a fixed, tiny prefix of a blob that may be eleven megabytes long.
 pub(crate) fn starts_with_png_signature(value: &str) -> bool {
     let Some(prefix) = value.as_bytes().get(..PREFIX_CHARACTERS) else {
         return false;
@@ -102,7 +79,6 @@ pub(crate) fn starts_with_png_signature(value: &str) -> bool {
 pub(crate) mod tests {
     use super::{decoded_len, is_standard, starts_with_png_signature};
 
-    /// A standard-alphabet encoding of `bytes`, written out so no decoder is needed to test one.
     pub(crate) fn encode(bytes: &[u8]) -> String {
         const ALPHABET: &[u8; 64] =
             b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -124,9 +100,6 @@ pub(crate) mod tests {
         encoded
     }
 
-    /// A base64 payload of exactly `characters` characters whose first twelve decoded bytes open
-    /// with the PNG signature. Built by concatenation rather than by encoding megabytes, so a test
-    /// that needs an eleven-megabyte blob does not spend its time in the encoder.
     pub(crate) fn png_payload(characters: usize) -> String {
         assert!(characters >= 16 && characters.is_multiple_of(4));
         let mut head = super::PNG_SIGNATURE.to_vec();
@@ -148,8 +121,6 @@ pub(crate) mod tests {
         assert!(!is_standard("aGVs\nbG8="));
         assert!(!is_standard("aGVsbG8-"));
         assert!(!is_standard("\"quoted\""));
-        // One padding character completing a four-character group is ordinary base64; padding that
-        // leaves the string short of a whole group is not.
         assert!(is_standard("aGV="));
         assert!(!is_standard("aG="));
         assert!(!is_standard("aGVsbG8sIHdvcmxkIQ="));
@@ -181,7 +152,6 @@ pub(crate) mod tests {
         jpeg.extend_from_slice(&[0; 12]);
         assert!(!starts_with_png_signature(&encode(&jpeg)));
 
-        // Too short to hold twelve bytes, and a prefix outside the alphabet.
         assert!(!starts_with_png_signature("iVBORw0K"));
         assert!(!starts_with_png_signature("iVBORw0KGgo!!!!!"));
     }

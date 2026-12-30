@@ -1,5 +1,3 @@
-//! Fixed Codex POST bodies, with image bytes supplied only by host-streamed asset parts.
-
 use crate::error::ProviderError;
 use dekopon_provider_sdk::{
     asset::Encoding,
@@ -10,11 +8,13 @@ use crate::{error, input::ImageRequest, input::Operation};
 
 pub(crate) const MODEL: &str = "gpt-image-2";
 pub(crate) const ORIGINATOR: &str = "dekopon";
+// Not offered as options: in nine live calls on 2026-09-10 the service accepted quality, size,
+// background and model, ignored them all and sent a PNG. The prompt does steer the shape: one that
+// asked for a vertical 2:3 poster came back 1024x1536. The body is the one Codex sends, read at
+// openai/codex ea53c8d.
 const FIXED_TAIL: &str =
     r#","model":"gpt-image-2","background":"auto","quality":"auto","size":"auto"}"#;
 
-/// Private generic seam: production maps these directly to the SDK's streamed parts;
-/// tests compose them with fake assets without requiring a component asset host.
 pub(crate) enum Part<'a, H> {
     Literal(Vec<u8>),
     Asset { handle: &'a H, encoding: Encoding },
@@ -38,7 +38,6 @@ pub(crate) fn http_request<'a, H>(
     if !images.is_empty() {
         literal.extend_from_slice(br#""images":["#);
         for (index, (handle, content_type)) in images.iter().enumerate() {
-            // Validate before interpolating metadata into a JSON string, even for direct tests.
             if !matches!(
                 content_type.as_str(),
                 "image/png" | "image/jpeg" | "image/webp"

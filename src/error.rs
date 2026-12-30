@@ -1,18 +1,9 @@
-//! The provider's closed error taxonomy.
-//!
-//! HTTP/response codes and one bounded quotation from upstream: a
-//! refused call carries the upstream error envelope's own `code` (or `type`) and `message`, control
-//! characters stripped and cut to 240 characters. A 400 whose reason is invisible is a call nobody
-//! can fix, and the response body of an authorized endpoint is not a secret.
-//!
-//! Nothing else upstream ever crosses into a message: not a request header, not the injected
-//! credential, not the request body, not a data URL, not a host's own transport text. What the
-//! operator needs beyond the quotation is in the broker's audit log and the provider span, not in
-//! the text a prompt can read back.
+// Of what upstream sends, only a refusal's `code` or `type` and its `message` reach the caller, cut
+// short and without control characters: never a header, a credential, a request body or the host's
+// transport text.
 
 use dekopon_provider_sdk::provider::{Code, Failure, HttpError, HttpErrorCode};
 
-/// A bounded, stable error independent of the host's raw response or credentials.
 #[derive(Debug)]
 pub struct ProviderError {
     code: Code,
@@ -52,36 +43,24 @@ impl Failure for ProviderError {
     }
 }
 
-/// The caller's metadata or asset reference is invalid.
 pub(crate) const INVALID_INPUT: &str = "invalid-input";
-/// The route denied access.
 pub(crate) const UPSTREAM_UNAUTHORIZED: &str = "upstream-unauthorized";
-/// The service rate limit, subscription allowance or plan prevented generation.
 pub(crate) const UPSTREAM_QUOTA: &str = "upstream-quota";
-/// Upstream refused the request for a reason that is not quota or credential.
 pub(crate) const UPSTREAM_REJECTED: &str = "upstream-rejected";
-/// Upstream's safety system refused the request; final, and never fixed by revising the input.
 pub(crate) const REFUSED: &str = "refused";
-/// Upstream failed, or never answered.
 pub(crate) const UPSTREAM_FAILURE: &str = "upstream-failure";
-/// Upstream answered with something that is not a usable image response.
 pub(crate) const RESPONSE_INVALID: &str = "response-invalid";
-/// A response exceeding the decoded asset size or HTTP response allowance.
 pub(crate) const RESPONSE_TOO_LARGE: &str = "response-too-large";
 
-/// Longest quotation of an upstream error envelope carried in a message, in characters.
-///
-/// The refusals actually observed on this route are 2,618–2,859 byte bodies whose `message` is one
-/// or two sentences, so 240 characters quotes the reason in full and truncates only prose that was
-/// never going to be read.
+// The refusals seen on this route are bodies of 2,618 to 2,859 bytes whose `message` is one or two
+// sentences, so 240 characters quote the reason whole.
 const MAX_UPSTREAM_DETAIL_CHARACTERS: usize = 240;
 
-/// The input does not satisfy the capability contract. `detail` is written here, never echoed.
+// The input does not satisfy the capability contract. `detail` is written here, never echoed.
 pub(crate) fn invalid_input(detail: impl Into<String>) -> ProviderError {
     ProviderError::new(INVALID_INPUT, detail)
 }
 
-/// Only a 403 with a usable reason can explain the access refusal.
 pub(crate) fn unauthorized(detail: Option<String>) -> ProviderError {
     let message = match detail {
         Some(reason) => format!("the image route refused access with HTTP 403 ({reason})"),
@@ -99,14 +78,11 @@ pub(crate) fn plan_excludes_images() -> ProviderError {
     )
 }
 
-/// A temporary 429. Only validated tokens enter the message.
 pub(crate) fn quota(detail: String) -> ProviderError {
     ProviderError::new(UPSTREAM_QUOTA, detail).exiting(75)
 }
 
-/// OpenAI's safety system blocked the request (`moderation_blocked`). The sentence is fixed and
-/// carries no upstream quotation: unlike `rejected`, revising the input cannot change this
-/// decision, so there is nothing case-specific to report back.
+// A fixed sentence with nothing quoted, because changing the prompt can't change this decision.
 pub(crate) fn refused() -> ProviderError {
     ProviderError::new(
         REFUSED,
@@ -115,7 +91,6 @@ pub(crate) fn refused() -> ProviderError {
     )
 }
 
-/// Any other 4xx. The status and `detail` are the only upstream values in the message.
 pub(crate) fn rejected(status: u16, detail: Option<String>) -> ProviderError {
     ProviderError::new(
         UPSTREAM_REJECTED,
@@ -133,7 +108,7 @@ pub(crate) fn rejected(status: u16, detail: Option<String>) -> ProviderError {
     )
 }
 
-/// A POST may have spent quota even when its answer never arrived or was unusable.
+// A POST may have spent quota even when its answer never arrived or was unusable.
 fn uncertain(code: &'static str, cause: impl std::fmt::Display) -> ProviderError {
     ProviderError::new(
         code,
@@ -157,7 +132,6 @@ pub(crate) fn failure(detail: &'static str) -> ProviderError {
     ProviderError::new(UPSTREAM_FAILURE, detail)
 }
 
-/// The response parsed but is not a usable single PNG image. `detail` names the failed check.
 pub(crate) fn response_invalid(detail: &'static str) -> ProviderError {
     uncertain(
         RESPONSE_INVALID,
@@ -165,7 +139,6 @@ pub(crate) fn response_invalid(detail: &'static str) -> ProviderError {
     )
 }
 
-/// The decoded PNG would exceed the asset ceiling.
 pub(crate) fn response_too_large(bytes: usize, ceiling: usize) -> ProviderError {
     ProviderError::new(
         RESPONSE_TOO_LARGE,
@@ -176,12 +149,7 @@ pub(crate) fn response_too_large(bytes: usize, ceiling: usize) -> ProviderError 
     )
 }
 
-/// Maps a broker HTTP failure onto the taxonomy without leaking the host's message.
-///
-/// `request-too-large` is the caller's fault — it is the size of the images they passed — so it is
-/// the one transport class that comes back as `invalid-input`. Everything else is upstream: a
-/// denial is an operator configuration fact, not something a model can fix by retrying, and the
-/// component retries nothing either way.
+// Only a request that is too large is the caller's to fix, by passing smaller images.
 pub(crate) fn transport(error: &HttpError) -> ProviderError {
     match error.code {
         HttpErrorCode::RequestTooLarge => invalid_input(
@@ -208,20 +176,14 @@ pub(crate) fn transport(error: &HttpError) -> ProviderError {
     }
 }
 
-/// A capability this component does not implement reached `invoke`.
 pub(crate) fn unknown_capability() -> ProviderError {
     invalid_input(
         "unknown capability; this provider implements gpt-image.generate and gpt-image.edit",
     )
 }
 
-/// The upstream error envelope's own `code` (or `type`) and `message`, bounded for a message.
-///
-/// This is the one place upstream text is allowed through, so the bound is here rather than at the
-/// call site: every control character becomes a space, runs of whitespace collapse, and the result
-/// is cut to [`MAX_UPSTREAM_DETAIL_CHARACTERS`] with an ellipsis. A model reads this string, so it
-/// is quoted rather than interpreted — the taxonomy code above it is what anything should branch
-/// on.
+// A model reads this quotation, so keep upstream prose bounded here and base decisions only on the
+// provider’s error code.
 pub(crate) fn upstream_detail(code: Option<&str>, message: Option<&str>) -> Option<String> {
     let code = code.map(sanitize).filter(|value| !value.is_empty());
     let message = message.map(sanitize).filter(|value| !value.is_empty());
@@ -233,7 +195,6 @@ pub(crate) fn upstream_detail(code: Option<&str>, message: Option<&str>) -> Opti
     Some(bounded(detail))
 }
 
-/// Upstream text with every control character turned into a space and whitespace runs collapsed.
 fn sanitize(value: &str) -> String {
     let mut sanitized = String::with_capacity(value.len());
     for character in value.chars() {
@@ -248,7 +209,6 @@ fn sanitize(value: &str) -> String {
     sanitized.trim().to_owned()
 }
 
-/// `detail` cut to [`MAX_UPSTREAM_DETAIL_CHARACTERS`] characters, ellipsis included in the count.
 fn bounded(mut detail: String) -> String {
     let mut characters = detail.char_indices();
     let Some((cut, _)) = characters.nth(MAX_UPSTREAM_DETAIL_CHARACTERS - 1) else {
@@ -331,7 +291,6 @@ mod tests {
         );
     }
 
-    /// The sentence a refused call now reads as, both with upstream's reason and without one.
     #[test]
     fn a_refusal_quotes_the_upstream_code_and_message() {
         let detail = upstream_detail(
@@ -349,7 +308,6 @@ mod tests {
              Another call may pay for a second one"
         );
 
-        // No envelope, no quotation.
         assert_eq!(
             rejected(404, None).message(),
             "the image route refused the request with HTTP 404; revise the request"
@@ -361,7 +319,6 @@ mod tests {
         );
     }
 
-    /// `type` is the fallback for a code, and an envelope that says nothing quotes nothing.
     #[test]
     fn a_detail_needs_one_of_the_two_fields() {
         assert_eq!(
@@ -376,8 +333,6 @@ mod tests {
         assert_eq!(upstream_detail(Some("  "), Some("\n\t")), None);
     }
 
-    /// Upstream prose is quoted, never obeyed: control characters become spaces so nothing can
-    /// forge transcript structure, and the quotation is cut to a fixed number of characters.
     #[test]
     fn a_detail_is_stripped_of_control_characters_and_cut_to_the_bound() {
         assert_eq!(
@@ -398,7 +353,6 @@ mod tests {
             "{long}"
         );
 
-        // Exactly at the bound is not truncated; one character past it is.
         let at_bound = upstream_detail(None, Some(&"x".repeat(MAX_UPSTREAM_DETAIL_CHARACTERS)))
             .expect("a detail");
         assert_eq!(at_bound.chars().count(), MAX_UPSTREAM_DETAIL_CHARACTERS);
@@ -409,7 +363,6 @@ mod tests {
         assert_eq!(past_bound.chars().count(), MAX_UPSTREAM_DETAIL_CHARACTERS);
         assert!(past_bound.ends_with('\u{2026}'));
 
-        // A multi-byte character at the cut is not split: the bound counts characters.
         let wide = upstream_detail(
             None,
             Some(&"\u{1f34a}".repeat(MAX_UPSTREAM_DETAIL_CHARACTERS + 8)),
