@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-30
+
+- Make the README the starting point for GPT Image and fix the offline studio (#31)
+
+## [0.11.0] - 2026-12-29
+
+- Run the chat image studio with a broker-owned ChatGPT subscription (#30)
+
+## [0.10.0] - 2026-12-29
+
+- docs: say what opening a drawn picture costs (#29)
+
+## [0.9.0] - 2026-12-29
+
+- Report when image generation may already have spent quota (#28)
+
+## [0.8.0] - 2026-12-28
+
+- Release from main, without a pull request (#26)
+- Propagate GPT Image cassette failures to the calling tests (#27)
+
 ## [0.7.0] - 2026-12-25
 
 ### Changed
