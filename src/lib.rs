@@ -1,8 +1,3 @@
-//! GPT Image generation and editing through broker-owned asset handles.
-//!
-//! One invocation is one fixed POST, with no retry and no guest-visible credential.
-//! Inputs are streamed by the host; the response is borrowed and attached out of band.
-
 use crate::error::ProviderError;
 use dekopon_provider_sdk::asset;
 use dekopon_provider_sdk::provider::endpoint::Base;
@@ -123,7 +118,6 @@ mod export {
     dekopon_provider_sdk::export!(super::GptImage);
 }
 
-/// Native test seam for precisely the asset and HTTP operations used by production.
 trait Transport {
     type Handle;
     type Writer;
@@ -148,8 +142,7 @@ struct Host {
     assets: Assets,
 }
 fn asset_error(error: asset::AssetError) -> ProviderError {
-    // Only the stable code is echoed, not a host path or an upstream payload. A failure after
-    // POST must never suggest silently repeating a paid generation.
+    // A failure after the POST must never suggest repeating a paid generation.
     ProviderError::new(
         "asset-failure",
         format!(
@@ -339,8 +332,6 @@ mod tests {
                     Header::text("originator", "dekopon").unwrap()
                 ]
             );
-            // Emulate the host's fixed-length composition, encoding only outside the guest.
-            // Each fake asset is three distinct bytes; the response handle is deliberately separate.
             for part in request.body {
                 let bytes = match part {
                     wire::Part::Literal(bytes) => bytes,

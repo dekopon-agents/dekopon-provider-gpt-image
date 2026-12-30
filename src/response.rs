@@ -1,6 +1,3 @@
-//! Borrow the upstream base64, validate its PNG signature and decoded length, and write that
-//! slice directly to a broker-owned base64 asset. The ordinary result contains metadata only.
-
 use crate::error::ProviderError;
 use dekopon_provider_sdk::provider::{Header, Response};
 use serde::Deserialize;
@@ -8,32 +5,20 @@ use serde_json::{Map, Number, Value, json};
 
 use crate::{b64, error, wire};
 
-/// The asset host's decoded per-image ceiling, not a JSON-envelope bound.
+// The broker's limit for one asset, decoded.
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
-/// Largest error body parsed to classify a refusal. Beyond this the status alone classifies it.
 const MAX_PARSED_ERROR_BODY: usize = 64 * 1024;
-/// Longest echoed metadata token copied into the result.
 const MAX_METADATA_CHARACTERS: usize = 64;
-/// Longest echoed identifier copied into the result.
 const MAX_IDENTIFIER_CHARACTERS: usize = 128;
-/// Shortest base64 that could be an image: enough for the signature check.
 const MIN_PAYLOAD_CHARACTERS: usize = 16;
-/// The response header carrying the image-generation request identifier.
 const REQUEST_ID_HEADER: &str = "x-codex-imagegen-request-id";
-/// The response header naming which plan limit a 429 refers to.
 const ACTIVE_LIMIT_HEADER: &str = "x-codex-active-limit";
-/// The only reset hint with a documented meaning on any HTTP route.
+// The only reset hint with a documented meaning on any HTTP route.
 const RETRY_AFTER_HEADER: &str = "retry-after";
-/// The only output format this component returns, verified from the bytes themselves.
 const PNG: &str = "png";
 
-/// The documented success shape.
-///
-/// Only `b64_json` is borrowed, and it is borrowed as `&str` rather than as a `Cow`: serde's `Cow`
-/// implementation always allocates, so a `Cow` field here would quietly copy eleven megabytes and
-/// the whole discipline of this module would be decoration. The metadata fields are owned `String`s
-/// on purpose — they are a few dozen bytes each, and a borrowed one would make a response whose
-/// decorative `size` happened to contain a JSON escape fail as a whole.
+// `&str`, not `Cow`: serde's `Cow` always allocates and would copy eleven megabytes. The metadata
+// is owned, because a borrowed field with a JSON escape in it would fail the whole response.
 #[derive(Deserialize)]
 struct Upstream<'a> {
     #[serde(default, borrow)]
@@ -52,18 +37,14 @@ struct Upstream<'a> {
     usage: Option<Usage>,
 }
 
-/// One entry of `data[]`. Only the first is used; the request asks for one image.
 #[derive(Deserialize)]
 struct Datum<'a> {
-    /// Borrowed from the response buffer. An escaped payload cannot be borrowed, so a response
-    /// whose base64 is not plain base64 fails the parse rather than being copied.
     #[serde(default, borrow)]
     b64_json: Option<&'a str>,
     #[serde(default)]
     generation_id: Option<String>,
 }
 
-/// Token accounting, when the route reports it.
 #[derive(Clone, Copy, Deserialize)]
 struct Usage {
     #[serde(default)]
@@ -74,7 +55,6 @@ struct Usage {
     total_tokens: Option<u64>,
 }
 
-/// Everything kept from the response before the borrow of the body ends.
 struct Echoed {
     generation_id: Option<String>,
     quality: Option<String>,
@@ -86,7 +66,6 @@ struct Echoed {
     bytes: usize,
 }
 
-/// Projects one response into the capability result, or into this provider's taxonomy.
 pub(crate) fn project<T>(
     response: Response,
     finish: impl FnOnce(&[u8], Value) -> Result<T, ProviderError>,
@@ -102,7 +81,6 @@ pub(crate) fn project<T>(
     let text = String::from_utf8(response.body)
         .map_err(|_| error::response_invalid("the body is not UTF-8"))?;
 
-    // Keep the borrowed payload in the response allocation through the final write.
     let (payload, echoed) = {
         let upstream: Upstream<'_> = serde_json::from_str(&text)
             .map_err(|_| error::response_invalid("the body is not the documented JSON shape"))?;
@@ -134,8 +112,8 @@ pub(crate) fn project<T>(
         if let Some(format) = &upstream.output_format
             && format.as_str() != PNG
         {
-            // The bytes are a PNG and the result says `image/png`; a response claiming another
-            // format contradicts what was verified, so nothing here guesses which to believe.
+            // A response that claims another format contradicts the PNG bytes, and nothing here
+            // guesses which to believe.
             return Err(error::response_invalid(
                 "output_format disagrees with the image bytes",
             ));
@@ -156,7 +134,6 @@ pub(crate) fn project<T>(
     finish(payload.as_bytes(), skeleton(&echoed, request_id))
 }
 
-/// The bounded application metadata, with no asset bytes.
 fn skeleton(echoed: &Echoed, request_id: Option<String>) -> Value {
     let mut image = Map::new();
     if let Some(generation_id) = &echoed.generation_id {
@@ -192,7 +169,6 @@ fn skeleton(echoed: &Echoed, request_id: Option<String>) -> Value {
     Value::Object(object)
 }
 
-/// The token counts the route reported, or nothing when it reported none.
 fn usage(usage: Option<Usage>) -> Option<Map<String, Value>> {
     let usage = usage?;
     let mut object = Map::new();
@@ -208,7 +184,6 @@ fn usage(usage: Option<Usage>) -> Option<Map<String, Value>> {
     (!object.is_empty()).then_some(object)
 }
 
-/// Check for a safety decision before quoting any refusal, including a 403.
 fn status_error(response: &Response) -> ProviderError {
     match response.status {
         401 => error::unauthorized(None),
@@ -220,12 +195,8 @@ fn status_error(response: &Response) -> ProviderError {
     }
 }
 
-/// OpenAI's safety system names itself `moderation_blocked` or `content_policy_violation` in the
-/// envelope's `code` or `type`. A generic code must not hide a safety type. Either is a policy
-/// decision rather than a malformed request or a transient condition, so both are classified before
-/// the generic bucket, into the closed `refused` code rather than `upstream-rejected` — that
-/// distinction is what the broker's trace keeps; the exact upstream string never rides the sentence
-/// a model reads, which stays fixed for both.
+// OpenAI's safety system names itself `moderation_blocked` or `content_policy_violation`, in `code`
+// or in `type`, and a generic `code` must not hide a safety `type`.
 fn moderation_blocked(body: &[u8]) -> bool {
     let Some(failure) = error_object(body) else {
         return false;
@@ -238,11 +209,6 @@ fn moderation_blocked(body: &[u8]) -> bool {
     })
 }
 
-/// The refusal's own `code` (or `type`) and `message`, bounded, or nothing.
-///
-/// The whole envelope is a *response* body from an authorized endpoint: it holds no request header,
-/// no credential, and nothing the caller sent. What it holds is the reason, and the bound plus the
-/// control-character strip in `error::upstream_detail` is what keeps it a quotation.
 fn upstream_detail(body: &[u8]) -> Option<String> {
     let failure = error_object(body)?;
     match &failure {
@@ -257,11 +223,8 @@ fn upstream_detail(body: &[u8]) -> Option<String> {
     }
 }
 
-/// The `error` member of a refusal body, when the body is small enough to parse and carries one.
-///
-/// Read as a `Value` rather than through a typed struct: this is the error path, the body is
-/// bounded at 64 KiB, and a typed parse throws the whole envelope away over one field whose type
-/// surprised it — a numeric `code`, say — which is exactly how a refusal becomes unreadable again.
+// Read as a `Value`, because a typed parse would lose the whole envelope over one field of a
+// surprising type, such as a numeric `code`.
 fn error_object(body: &[u8]) -> Option<Value> {
     if body.is_empty() || body.len() > MAX_PARSED_ERROR_BODY {
         return None;
@@ -270,8 +233,6 @@ fn error_object(body: &[u8]) -> Option<Value> {
     Some(body.get_mut("error")?.take())
 }
 
-/// Builds the quota message from validated tokens only: the refusal type, the active limit, and a
-/// reset hint. The upstream message itself is never repeated.
 fn quota_error(response: &Response) -> ProviderError {
     let failure = error_object(&response.body);
     let mut parts = Vec::new();
@@ -301,13 +262,11 @@ fn quota_error(response: &Response) -> ProviderError {
     error::quota(format!("{reason}{hints}; no retry was attempted"))
 }
 
-/// `retry-after` as a plain number of seconds, when it is one.
 fn retry_after(headers: &[Header]) -> Option<u32> {
     let value = header_value(headers, RETRY_AFTER_HEADER)?;
     value.trim().parse().ok()
 }
 
-/// One header's value as UTF-8, without interpreting it.
 fn header_value<'a>(headers: &'a [Header], name: &str) -> Option<&'a str> {
     headers
         .iter()
@@ -315,21 +274,16 @@ fn header_value<'a>(headers: &'a [Header], name: &str) -> Option<&'a str> {
         .and_then(|header| str::from_utf8(&header.value).ok())
 }
 
-/// One header's value, accepted only as a bounded identifier-shaped token.
 fn header_token(headers: &[Header], name: &str, maximum: usize) -> Option<String> {
     token(header_value(headers, name)?, maximum)
 }
 
-/// An optional upstream string, kept only if [`token`] accepts it.
 fn owned_token(value: Option<String>, maximum: usize) -> Option<String> {
     token(value.as_deref()?, maximum)
 }
 
-/// An upstream string, accepted only if it is short and identifier-shaped.
-///
-/// Echoed metadata is decorative — a model reads it, a human reads it in a transcript — so the
-/// conservative move is to drop anything surprising rather than to pass upstream text through to a
-/// prompt. `1370x1148`, `medium`, `opaque`, `gpt-image-2`, and `img_01H…` all survive this.
+// The metadata is only there to be read, so anything surprising is dropped and never reaches a
+// prompt.
 fn token(value: &str, maximum: usize) -> Option<String> {
     let value = value.trim();
     if value.is_empty() || value.len() > maximum {
@@ -371,7 +325,6 @@ mod tests {
         include_str!("../tests/fixtures/quota-usage-not-included.json");
     const INVALID_REQUEST: &str = include_str!("../tests/fixtures/invalid-request.json");
 
-    /// The checked-in 1x1 PNG, base64, as the fixtures carry it.
     fn pixel() -> String {
         let fixture: Value = serde_json::from_str(MINIMAL).expect("fixture is JSON");
         fixture["data"][0]["b64_json"]
@@ -406,7 +359,6 @@ mod tests {
         ]
     }
 
-    /// The complete mapping, pinned. Every key a consumer reads is in this one assertion.
     #[test]
     fn a_full_generate_response_maps_onto_the_documented_result() {
         let output = project(ok(GENERATE, request_id_header())).expect("a usable response");
@@ -428,7 +380,6 @@ mod tests {
         );
     }
 
-    /// An edit's response differs only in what the service chose and what it charged.
     #[test]
     fn an_edit_response_reports_the_input_image_tokens_it_was_charged() {
         let output = project(ok(EDIT, Vec::new())).expect("a usable response");
@@ -438,8 +389,6 @@ mod tests {
         assert!(output.get("requestId").is_none(), "no header, no key");
     }
 
-    /// Everything optional is optional: no `generationId`, no echoed choices, no usage, no header.
-    /// `bytes`, `outputFormat`, and `model` are the result's floor; attachment is out of band.
     #[test]
     fn a_minimal_response_omits_what_upstream_did_not_say() {
         let output = project(ok(MINIMAL, Vec::new())).expect("a usable response");
@@ -452,7 +401,6 @@ mod tests {
         );
     }
 
-    /// The response's own `model` wins when it states one: it is what served the request.
     #[test]
     fn an_echoed_model_replaces_the_requested_one() {
         let body = format!(
@@ -508,10 +456,6 @@ mod tests {
                 "output_format disagrees",
             ),
             (
-                // `\u0069` is a JSON escape for the `i` the payload starts with. serde_json has to
-                // unescape it, so it cannot be borrowed, so the whole parse fails — which is the
-                // correct outcome: the writer path needs the blob to be a slice of the buffer,
-                // and base64 never contains an escape in the first place.
                 format!(r#"{{"data":[{{"b64_json":"\u0069{}"}}]}}"#, &pixel()[1..]),
                 "documented JSON shape",
             ),
@@ -639,8 +583,6 @@ mod tests {
              may have been made and counted. Another call may pay for a second one"
         );
 
-        // `code` is preferred, `type` is the fallback, and an unexpected type for either field
-        // costs that field rather than the whole quotation.
         let numeric_code = project(refused(
             422,
             r#"{"error":{"code":422,"type":"invalid_request_error","message":"unsupported image"}}"#,
@@ -654,7 +596,6 @@ mod tests {
             numeric_code.message()
         );
 
-        // 401 and 429 never quote upstream prose.
         let unauthorized = project(refused(401, INVALID_REQUEST)).expect_err("unauthorized");
         assert_eq!(unauthorized.code(), UPSTREAM_UNAUTHORIZED);
         assert!(!unauthorized.message().contains("safety system"));
@@ -712,7 +653,6 @@ mod tests {
         );
         assert!(!refusal.message().contains("moderation_blocked"));
 
-        // `type` alone, with no `code`, is the same lookup `upstream_detail` uses elsewhere.
         let by_type = project(refused(
             400,
             r#"{"error":{"type":"moderation_blocked","message":"blocked"}}"#,
@@ -720,8 +660,6 @@ mod tests {
         .expect_err("a moderation refusal named by type");
         assert_eq!(by_type.code(), REFUSED);
 
-        // content_policy_violation is the same final decision under a different name, by code or
-        // by type, with the same code-free sentence.
         let by_content_policy_code = project(refused(
             400,
             r#"{"error":{"code":"content_policy_violation","message":"blocked"}}"#,
@@ -737,8 +675,6 @@ mod tests {
         .expect_err("a moderation refusal named by type");
         assert_eq!(by_content_policy_type.code(), REFUSED);
 
-        // A code that merely contains one of the two words is not an exact match, and stays in the
-        // generic bucket rather than silently widening what counts as final.
         for near_miss_code in [
             "content_moderation_blocked_maybe",
             "content_policy_violation_notice",
@@ -753,8 +689,6 @@ mod tests {
         }
     }
 
-    /// A body that is not the envelope leaves the sentence exactly as it was before 0.2.1: the
-    /// status, the advice, and nothing invented to fill the gap.
     #[test]
     fn a_body_that_is_not_an_error_envelope_quotes_nothing() {
         for body in [
@@ -773,7 +707,6 @@ mod tests {
             );
         }
 
-        // Past the parse ceiling the status alone classifies it, as it always has.
         let huge = format!(
             r#"{{"error":{{"code":"x","message":"{}"}}}}"#,
             "y".repeat(super::MAX_PARSED_ERROR_BODY)
@@ -785,13 +718,6 @@ mod tests {
         );
     }
 
-    /// What the quotation may carry, pinned against a hostile envelope.
-    ///
-    /// A response body from an authorized endpoint holds no request header and no credential —
-    /// there is nothing in one to leak — so what this pins is the shape of the quotation itself: it
-    /// reaches the caller through the message and nothing else, control characters are gone, and
-    /// the length is bounded no matter how much prose upstream wrote. The bearer string is a
-    /// stand-in for any text upstream might echo back; it is quoted, bounded, and not obeyed.
     #[test]
     fn a_hostile_refusal_body_reaches_the_caller_only_as_a_bounded_message() {
         let body = serde_json::to_string(&json!({
@@ -817,12 +743,10 @@ mod tests {
             ),
             "{message}"
         );
-        // Control characters cannot reach a transcript, so upstream cannot forge a line of one.
         assert!(
             !message.contains('\n') && !message.contains('\r'),
             "{message}"
         );
-        // The quotation is bounded, whatever upstream wrote, and `param` is not part of it.
         assert!(
             message.ends_with("\u{2026}); revise the request"),
             "{message}"
@@ -830,8 +754,6 @@ mod tests {
         assert!(!message.contains("images[0]"), "{message}");
         assert!(message.len() < 400, "{}: {message}", message.len());
 
-        // The structured failure the SDK returns is a code and a message, and this is the message.
-        // There is no other field for a detail to arrive in.
         assert_eq!(error.code(), UPSTREAM_REJECTED);
         assert_eq!(error.message(), message);
     }
@@ -889,8 +811,6 @@ mod tests {
         );
     }
 
-    /// Echoed metadata is decorative, so anything that is not a short identifier-shaped token is
-    /// dropped rather than passed into a prompt.
     #[test]
     fn hostile_echoed_metadata_is_dropped_not_forwarded() {
         let body = format!(
@@ -910,7 +830,6 @@ mod tests {
         assert_eq!(token(&"x".repeat(65), 64), None);
     }
 
-    /// A request id that is not a bounded token is dropped; the result simply has no `requestId`.
     #[test]
     fn a_malformed_request_id_header_is_dropped() {
         let headers = vec![
