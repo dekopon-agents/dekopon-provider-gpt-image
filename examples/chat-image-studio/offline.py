@@ -76,7 +76,8 @@ def exchange(request, fds=()):
         client.connect("broker.sock")
         frame = len(data).to_bytes(4, "big") + data
         sent = socket.send_fds(client, [frame], fds) if fds else 0
-        client.sendall(frame[sent:])
+        if sent < len(frame):
+            client.sendall(frame[sent:])
         prefix, attached, _, _ = socket.recv_fds(client, 4, 5)
         with client.makefile("rb") as stream:
             prefix += stream.read(4 - len(prefix))

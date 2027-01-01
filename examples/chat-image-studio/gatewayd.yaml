@@ -15,7 +15,7 @@ transports:
     botTokenEnv: DEKOPON_GATEWAYD_SLACK_BOT_TOKEN
 
 models:
-  - name: local-reasoning
+  local-reasoning:
     kind: openaiCompatible
     # The gateway's model endpoint is independent of the broker's image subscription.
     endpoint: http://127.0.0.1:11434/v1
@@ -24,9 +24,9 @@ models:
     classes: [reasoning]
 
 routes:
-  - transport: workspace-slack
-    conversation: { kind: [directMessage] }
+  /slack/workspace-slack/dm:
     agent: chat-image-studio
+    model: local-reasoning
     limits:
       maxSteps: 6
       maxCapabilityCalls: 4
